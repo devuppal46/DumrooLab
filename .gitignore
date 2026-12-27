@@ -1,0 +1,8 @@
+# Dataset
+coherent-clinical-data-csv/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
