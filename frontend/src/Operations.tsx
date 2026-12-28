@@ -60,9 +60,9 @@ export function Operator({
         <div className="tile mint">
           <LockKeyhole />
         </div>
-        <h1>Operator access</h1>
+        <h1>Operator Console</h1>
         <p>
-          {opNames[page]} is restricted to operators. Enter the access token configured on the server.
+          Enter your operator token to view dataset totals, data quality and privacy checks.
         </p>
         <form
           onSubmit={(e) => {
@@ -70,11 +70,13 @@ export function Operator({
             login()
           }}
         >
+          <label className="field-title" htmlFor="operator-token">Operator token</label>
           <input
+            id="operator-token"
             aria-label="Operator token"
             type="password"
             className="field"
-            placeholder="Operator token"
+            placeholder="Enter access token"
             autoComplete="off"
             value={token}
             onChange={(e) => setToken(e.target.value)}
@@ -115,6 +117,13 @@ export function Operator({
           <LogOut size={16} />
           Lock reports
         </button>
+      </div>
+      <div className="mobile-reports" role="group" aria-label="Operator pages">
+        {Object.entries(opNames).map(([id, label]) => (
+          <button key={id} aria-current={page === id ? 'page' : undefined} onClick={() => go(id)}>
+            {label}
+          </button>
+        ))}
       </div>
       {page === 'safety' ? (
         <>

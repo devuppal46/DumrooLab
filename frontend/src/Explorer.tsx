@@ -188,38 +188,38 @@ function Summary({ q, catalog, onJson }: { q: Query; catalog: Catalog; onJson: (
             {q.diagnosis && (
               <>
                 {' '}
-                with <b>{condition(q.diagnosis)}</b>
+                with <b className="diagnosis-term">{condition(q.diagnosis)}</b>
               </>
             )}
             {q.ingredient && (
               <>
                 {' '}
-                who started <b>{q.ingredient}</b>
+                who started <b className="drug-term">{q.ingredient}</b>
                 {q.min_age_at_first_use !== undefined && (
                   <>
                     {' '}
-                    at age <b>{q.min_age_at_first_use} or older</b>
+                    at age <b className="drug-term">{q.min_age_at_first_use} or older</b>
                   </>
                 )}
               </>
             )}
             {q.lab_code && (
               <>
-                {q.ingredient ? ' and had' : ' who had'} at least one <b>{lab(q.lab_code)}</b> result
+                {q.ingredient ? ' and had' : ' who had'} at least one <b className="lab-term">{lab(q.lab_code)}</b> result
                 above{' '}
-                <b>
+                <b className="lab-term">
                   {q.lab_above}
                   {u === '%' ? '' : ' '}
                   {u}
                 </b>
-                {q.lab_after_first_use ? ' after their first ' + q.ingredient + ' prescription' : ''}
+                {q.lab_after_first_use ? ' on a later day than their first prescription' : ''}
               </>
             )}
             .
           </>
         )}
       </p>
-      <button className="textbtn" onClick={onJson}>
+      <button className="textbtn summary-json" onClick={onJson}>
         <CodeXml size={16} />
         View query JSON
       </button>
@@ -392,7 +392,7 @@ export function Explorer({ catalog, q, change, run, reset, busy, result, onJson 
                   checked={!!q.lab_after_first_use}
                   onChange={(e) => update({ lab_after_first_use: e.target.checked })}
                 />
-                <span>Only include tests after first medication date</span>
+                <span>Only count tests on a later day than the first prescription</span>
               </label>
             </div>
           </div>
@@ -410,7 +410,7 @@ export function Explorer({ catalog, q, change, run, reset, busy, result, onJson 
         </div>
       </form>
       <div className="side-results">
-        <section className="result" aria-live="polite">
+        <section className="result" aria-live="polite" aria-atomic="true" data-state={state}>
           <Helix />
           <div className="relative flex items-center gap-2">
             <Users size={19} />
@@ -422,7 +422,7 @@ export function Explorer({ catalog, q, change, run, reset, busy, result, onJson 
               </span>
             )}
           </div>
-          <div className="result-main">
+          <div className="result-main" key={state}>
             {state === 'ok' ? (
               <>
                 <strong>{format(result!.result!.count!)}</strong>
@@ -476,8 +476,8 @@ export function Explorer({ catalog, q, change, run, reset, busy, result, onJson 
         <div className="privacy-note">
           <ShieldCheck size={21} />
           <div>
-            <h3>Privacy protected</h3>
-            <p>Counts below {catalog.threshold} are hidden to protect patient privacy.</p>
+            <h3>Patient privacy</h3>
+            <p>Counts below {catalog.threshold} are withheld. Individual records stay private.</p>
           </div>
         </div>
       </div>

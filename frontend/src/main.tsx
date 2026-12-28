@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import {
   Search,
   Bookmark,
+  Pin,
   History,
   LayoutDashboard,
   Database,
@@ -26,7 +27,7 @@ import {
   Copy,
   FlaskConical,
   Plus,
-  HeartPulse,
+  Pill,
   Layers,
   Stethoscope,
 } from 'lucide-react'
@@ -54,23 +55,15 @@ const names: Record<string, string> = {
   history: 'Query history',
   ...opNames,
 }
-const sections = [
-  {
-    title: 'Workspace',
-    items: [
-      ['research', Search],
-      ['saved', Bookmark],
-      ['history', History],
-    ],
-  },
-  {
-    title: 'Operations',
-    items: [
-      ['overview', LayoutDashboard],
-      ['quality', DatabaseZap],
-      ['safety', ShieldCheck],
-    ],
-  },
+const workspace = [
+  ['research', Search],
+  ['saved', Bookmark],
+  ['history', History],
+] as const
+const reports = [
+  ['overview', LayoutDashboard],
+  ['quality', DatabaseZap],
+  ['safety', ShieldCheck],
 ] as const
 const getPage = () => location.pathname.slice(1) || 'research'
 const date = (time: number) =>
@@ -80,7 +73,7 @@ const date = (time: number) =>
     hour: 'numeric',
     minute: '2-digit',
   })
-const sampleIcons = [FlaskConical, Stethoscope, HeartPulse, Layers]
+const sampleIcons = [Layers, Stethoscope, FlaskConical, Pill]
 
 function App() {
   const [page, setPage] = useState(getPage)
@@ -140,7 +133,7 @@ function App() {
     setBusy(false)
     if (showResult && matchMedia('(max-width: 820px)').matches) {
       requestAnimationFrame(() =>
-        document.querySelector('.result')?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
+        document.querySelector('.result')?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }),
       )
     }
     if (['ok', 'suppressed'].includes(answer.status)) {
@@ -174,7 +167,7 @@ function App() {
     return () => window.removeEventListener('popstate', pop)
   }, [])
   useEffect(() => {
-    document.title = names[page] + ' | dumrooLab'
+    document.title = names[page] + ' | Damaru Lab'
   }, [page])
   useEffect(() => {
     try {
@@ -203,7 +196,7 @@ function App() {
         setMobile(false)
         setDropdown(false)
       }
-      if (page === 'research' && !modal && !busy && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      if (page === 'research' && !modal && !mobile && !busy && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault()
         run(q)
       }
@@ -217,7 +210,15 @@ function App() {
     setModal('')
     setToast('Query saved on this device')
   }
-  const list = page === 'saved' ? saved : recent
+  // Keep the reference query in sync with the server, outside browser storage.
+  const pinned = catalog && {
+    name: queryTitle(catalog.preset),
+    query: catalog.preset,
+    time: undefined,
+    result: undefined,
+  }
+  const savedQueries = pinned ? [pinned, ...saved] : saved
+  const list = page === 'saved' ? savedQueries : recent
   const presetMenu = catalog && presets(catalog)
   const connected = catalog && result?.result?.status !== 'unavailable'
   return (
@@ -226,32 +227,68 @@ function App() {
         <button className="backdrop" onClick={() => setMobile(false)} aria-label="Close navigation" />
       )}
       <aside>
-        <button className="brand" onClick={() => navigate('research')}>
+        <button className="brand" aria-label="Damaru Lab home" onClick={() => navigate('research')}>
           <img alt="" src={mark} />
           <span>
-            dumroo<span>Lab</span>
+            Damaru <span>Lab</span>
           </span>
         </button>
-        {sections.map((s) => (
-          <nav key={s.title} aria-label={s.title}>
-            <div className="eyebrow">{s.title}</div>
-            {s.items.map(([id, Icon]) => (
+        <nav aria-label="Workspace">
+          <div className="eyebrow">Workspace</div>
+          {workspace.map(([id, Icon]) => (
+            <button
+              key={id}
+              title={names[id]}
+              className={page === id ? 'current' : ''}
+              aria-current={page === id ? 'page' : undefined}
+              onClick={() => navigate(id)}
+            >
+              <Icon size={19} />
+              <span>{names[id]}</span>
+              {id === 'saved' && savedQueries.length > 0 && <small>{savedQueries.length}</small>}
+            </button>
+          ))}
+        </nav>
+        {operatorPage && data ? (
+          <nav aria-label="Operator reports">
+            <div className="eyebrow">Operator Console</div>
+            {reports.map(([id, Icon]) => (
               <button
                 key={id}
                 title={names[id]}
+                onClick={() => navigate(id)}
                 className={page === id ? 'current' : ''}
                 aria-current={page === id ? 'page' : undefined}
-                onClick={() => navigate(id)}
               >
                 <Icon size={19} />
                 <span>{names[id]}</span>
-                {id === 'saved' && saved.length > 0 && <small>{saved.length}</small>}
-                {id in opNames && !data && <LockKeyhole className="lock" size={13} />}
               </button>
             ))}
           </nav>
-        ))}
+        ) : (
+          <nav className="shortcuts" aria-label="Quick presets">
+            <div className="eyebrow">Quick presets</div>
+            {presetMenu?.map((preset, i) => {
+              const Icon = sampleIcons[i]
+              return (
+                <button key={preset.name} title={preset.detail} onClick={() => apply(preset.query)}>
+                  <Icon size={17} />
+                  <span>{preset.name}</span>
+                </button>
+              )
+            })}
+          </nav>
+        )}
         <div className="sidebar-bottom">
+          <button
+            className={'console-link' + (operatorPage ? ' active' : '')}
+            title="Operator Console"
+            onClick={() => navigate('overview')}
+          >
+            {data ? <ShieldCheck size={17} /> : <LockKeyhole size={17} />}
+            <span>Operator Console</span>
+            <ChevronRight className="ml-auto" size={15} />
+          </button>
           <button className="dataset" onClick={() => setModal('dataset')} title="Dataset information">
             <div className="tile mint">
               <Database />
@@ -274,15 +311,22 @@ function App() {
           <button
             aria-label="Toggle sidebar"
             className="icon desktop"
-            onClick={() => setCollapsed(!collapsed)}
+            aria-expanded={!collapsed}
+            onClick={() => {
+              setDropdown(false)
+              setCollapsed(!collapsed)
+            }}
           >
             <PanelLeft size={18} />
           </button>
           <button aria-label="Open navigation" className="icon phone" onClick={() => setMobile(true)}>
             <Menu size={21} />
           </button>
+          <button className="mobile-brand" onClick={() => navigate('research')}>
+            <img src={mark} alt="" /> Damaru <span>Lab</span>
+          </button>
           <div className="crumb">
-            <span>{operatorPage ? 'Operations' : 'Workspace'}</span>
+            <span>{operatorPage ? 'Operator Console' : 'Workspace'}</span>
             <ChevronRight size={14} />
             {names[page]}
           </div>
@@ -292,7 +336,7 @@ function App() {
               {connected ? 'API connected' : offline || catalog ? 'Unavailable' : 'Connecting'}
             </span>
             <span className="vline" />
-            <button className="help" onClick={() => setModal('guide')}>
+            <button className="help" aria-label="Research guide" onClick={() => setModal('guide')}>
               <BookOpen size={17} />
               <span>Guide</span>
             </button>
@@ -327,10 +371,10 @@ function App() {
               <div className="pagehead">
                 <div>
                   <h1>Research Explorer</h1>
-                  <p>Define a cohort and count patients who match your criteria.</p>
+                  <p>Count patients by diagnosis, medication and lab results.</p>
                 </div>
                 <div className="actions">
-                  <div className="relative">
+                  <div className="relative preset-control">
                     <button
                       className="secondary"
                       onClick={() => setDropdown(!dropdown)}
@@ -364,6 +408,10 @@ function App() {
                       </>
                     )}
                   </div>
+                  <button className="secondary json-action" onClick={() => setModal('json')}>
+                    <CodeXml size={17} />
+                    View JSON
+                  </button>
                   <button
                     className="secondary"
                     disabled={!valid(q)}
@@ -394,7 +442,7 @@ function App() {
                 <h1>{names[page]}</h1>
                 <p>
                   {page === 'saved'
-                    ? 'Queries saved on this browser.'
+                    ? 'Run the research question or reuse filters saved in this browser.'
                     : 'Your last 25 completed or suppressed queries in this tab.'}
                 </p>
               </div>
@@ -418,7 +466,7 @@ function App() {
                   {page === 'research'
                     ? 'Recent queries'
                     : page === 'saved'
-                      ? 'Saved on this device'
+                      ? 'Query library'
                       : 'Session history'}
                 </h2>
                 {page === 'research' ? (
@@ -436,17 +484,16 @@ function App() {
               </div>
               {list.length === 0 ? (
                 <div className="empty">
-                  <p>
-                    {page === 'saved'
-                      ? 'Save a query in Research Explorer to use it again.'
-                      : 'Your queries will appear here.'}
-                  </p>
+                  <p>Your queries will appear here.</p>
                 </div>
               ) : (
                 (page === 'research' ? list.slice(0, 3) : list).map((item) => (
-                  <div className="history-row" key={item.time}>
+                  <div className="history-row" key={item.time ?? 'reference-query'}>
                     <div className="min-w-0">
-                      <h3 className="truncate">{item.name}</h3>
+                      {item === pinned && (
+                        <span className="pinned-label"><Pin size={13} /> Problem statement</span>
+                      )}
+                      <h3 className={item === pinned ? '' : 'truncate'}>{item.name}</h3>
                       <p>
                         {[
                           item.query.min_age_at_first_use !== undefined &&
@@ -459,9 +506,9 @@ function App() {
                           .join('  ·  ') || queryTitle(item.query)}
                       </p>
                     </div>
-                    <span className="time">{date(item.time)}</span>
+                    {item.time !== undefined && <span className="time">{date(item.time)}</span>}
                     {item.result && (
-                      <strong>
+                      <strong className={item.result.status === 'suppressed' ? 'withheld' : undefined}>
                         {item.result.count !== undefined
                           ? format(item.result.count) + ' patients'
                           : 'Suppressed'}
@@ -471,7 +518,7 @@ function App() {
                       <RotateCcw size={14} />
                       {page === 'saved' ? 'Run' : 'Rerun'}
                     </button>
-                    {page === 'saved' && (
+                    {page === 'saved' && item !== pinned && (
                       <button
                         className="icon"
                         title="Remove saved query"
@@ -570,7 +617,7 @@ function App() {
             <>
               <h2>Coherent dataset</h2>
               <p>
-                Synthetic clinical data from MITRE, licensed under CC BY 4.0. dumrooLab links patients,
+                Synthetic clinical data from MITRE, licensed under CC BY 4.0. Damaru Lab links patients,
                 conditions, medications and observations using pseudonyms.
               </p>
               <p>
@@ -588,7 +635,7 @@ function App() {
               <p>
                 {data
                   ? 'Reports are unlocked for this session. Lock them before leaving the workspace.'
-                  : 'You can explore aggregate counts. Operations pages require a server access token.'}
+                  : 'You can explore aggregate counts. The Operator Console requires a server access token.'}
               </p>
               <button
                 className="primary"
@@ -599,7 +646,7 @@ function App() {
                   } else navigate('overview')
                 }}
               >
-                {data ? 'Lock reports' : 'Operator access'}
+                {data ? 'Lock reports' : 'Operator Console'}
               </button>
             </>
           )}
