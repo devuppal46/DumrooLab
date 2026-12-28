@@ -1,6 +1,6 @@
 # Mini Clinical Data Platform
 
-Profile four synthetic clinical CSVs and load selected fields into a private DuckDB database. The original CSVs stay unchanged.
+Profile four synthetic clinical CSVs, normalize selected fields in DuckDB and count eligible patients. The original CSVs stay unchanged.
 
 ## Setup
 
@@ -11,7 +11,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Run the four stages
+## Run the five stages
 
 Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
 
@@ -20,10 +20,25 @@ Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `med
 .\.venv\Scripts\python.exe -m ingestion --data-dir .\coherent-clinical-data-csv
 .\.venv\Scripts\python.exe -m normalization
 .\.venv\Scripts\python.exe -m privacy --data-dir .\coherent-clinical-data-csv
+.\.venv\Scripts\python.exe -m research
 .\.venv\Scripts\python.exe -m unittest -v
 ```
 
-Profiling writes an aggregate report. Ingestion replaces the previous database only after validation. Run normalization after every ingestion to rebuild the `clean` schema in the same database. The privacy command checks the approved clinical columns, patient linkage and orphan records. It exits with a failure code if any check fails. The last command runs all test suites.
+Profiling writes an aggregate report. Ingestion replaces the previous database only after validation. Run normalization after every ingestion to rebuild the `clean` schema in the same database. The privacy command checks the approved clinical columns, patient linkage and orphan records. It exits with a failure code if any check fails. Research reads the normalized tables and prints a privacy-checked result. The last command runs all test suites.
+
+## Research question
+
+Run `python -m research` with the project environment active. The command uses the existing database and returns a JSON count or a fixed status.
+
+1. Find the earliest metformin start for each patient across formulations and combination products. Require the patient to have reached age 18 by that first day. A later prescription cannot change eligibility. DuckDB calendar arithmetic treats February 28 as the anniversary of a February 29 birth in non-leap years.
+2. Require a type 2 diabetes diagnosis (SNOMED 44054006) on any date, even after the test.
+3. Require a single HbA1c result (LOINC 4548-4) above 5.7% on a strictly later calendar day. Exactly 5.7% and same-day results are excluded. Count each patient once.
+
+For a different question, override individual criteria. This example keeps the same drug, diagnosis and lab and changes the minimum age and threshold.
+
+```powershell
+.\.venv\Scripts\python.exe -m research --min-age-at-first-use 40 --lab-above 6.5
+```
 
 ## Researcher access
 
@@ -37,7 +52,7 @@ from privacy.access import CountService
 result = CountService().count({"lab_code": "4548-4", "lab_above": 5.7})
 ```
 
-Combine a SNOMED `diagnosis`, a generic `ingredient` and a paired `lab_code` and `lab_above` as needed. Each condition must hold for the same patient. Lab thresholds use the normalized unit for the code. These filters do not impose an event order or an age threshold. SQL, requested output columns, patient keys and arbitrary filters are refused. The database path is trusted application configuration.
+Combine a SNOMED `diagnosis`, a generic `ingredient` and a paired `lab_code` and `lab_above` as needed. Each condition must hold for the same patient. Lab thresholds use the normalized unit for the code. With an ingredient, set `min_age_at_first_use` to a whole number of years from 0 through 150. With both ingredient and lab filters, set `lab_after_first_use` to `True` to require a later test. Omit these optional filters for any-age, any-time queries. SQL, requested output columns, patient keys and arbitrary filters are refused. The database path is trusted application configuration.
 
 DuckDB suppresses the count before returning results to Python. A match of 0 through 9 always returns `{"status": "suppressed"}`. A match of 10 returns `{"status": "ok", "count": 10}`. Duplicate events never increase the patient count.
 
@@ -70,6 +85,9 @@ Invoke-Item .\ingestion\.private\overview.html
 | `privacy/access.py` | Validates filters, binds query parameters and suppresses small counts. |
 | `privacy/checks.py` | Checks the clinical schema and verifies patient pseudonyms against the source file. |
 | `privacy/test_access.py` | Tests suppression, invalid filters, generic errors and broken patient links. |
+| `research/cohort.py` | Defines the research question and builds a parameterized distinct-patient count. |
+| `research/__main__.py` | Runs the question through the count service with optional overrides. |
+| `research/test_cohort.py` | Checks timing, age, repeated events, drug combinations and suppression from CSV through DuckDB. |
 | `ingestion/overview.py` | Reads DuckDB in read-only mode and creates a local HTML snapshot. |
 | `normalization/normalize.py` | Builds typed tables, audits and rule counts in one transaction. |
 | `normalization/rules.py` | Maps medication codes to ingredients and numeric lab codes to target units. |
