@@ -26,6 +26,29 @@ Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `med
 
 Profiling writes an aggregate report. Ingestion replaces the previous database only after validation. Run normalization after every ingestion to rebuild the `clean` schema in the same database. The privacy command checks the approved clinical columns, patient linkage and orphan records. It exits with a failure code if any check fails. Research reads the normalized tables and prints a privacy-checked result. The last command runs all test suites.
 
+## Run the safety demonstration
+
+Use this command from the project root. The API server does not need to be running.
+
+```powershell
+.\.venv\Scripts\python.exe -m safety_tests --data-dir .\coherent-clinical-data-csv
+```
+
+The suite builds temporary databases, runs ingestion, normalization and privacy checks, then sends requests through FastAPI in the same process. It leaves the source files and the demo database untouched. The command returns a nonzero exit code if any check fails.
+
+| Demonstration | What must happen |
+| --- | --- |
+| Shuffled prescriptions and observations | Shuffle blocks of up to 4,096 records. Add two copies of one prescription and two copies of one lab. Verify four additional duplicate entries, identical normalization totals and the same research response on both API routes. |
+| HbA1c in mg/dL | Normalization rejects the injected row as `unsupported_unit`. |
+| 29 February 2021 | Normalization rejects the impossible date as `invalid_observation_date`. |
+| Unknown patient | Ingestion rejects the lab as `unknown_patient`. |
+| Threshold of ten | Controlled groups of zero and nine receive identical HTTP 403 refusals without a count. Ten returns HTTP 200 and the count. |
+| Individual records or raw SQL | Both requests receive HTTP 422 without echoing the submitted values. |
+
+Each bad row runs separately alongside ten valid synthetic controls. The suite checks the exact audit entry, the absence of the bad row from the clean table and the result for the controls. The known group sizes come from the test design. They reveal no suppressed counts from the supplied dataset.
+
+Open [the safety report](safety_tests/report.md) for the demo. The same checks are available as [JSON](safety_tests/report.json) for the operator dashboard. Both reports are regenerated on each run. The ordinary unit test command uses a small temporary dataset to check the suite itself.
+
 ## Research question
 
 Run `python -m research` with the project environment active. The command uses the existing database and returns a JSON count or a fixed status.
@@ -111,6 +134,10 @@ Invoke-Item .\ingestion\.private\overview.html
 | `api/app.py` | Exposes the structured count API with generic refusals and interactive documentation. |
 | `api/__main__.py` | Starts Uvicorn on the local loopback address. |
 | `api/test_api.py` | Tests requests, response privacy and the suppression threshold against temporary DuckDB data. |
+| `safety_tests/fixtures.py` | Creates a shuffled copy and small controlled CSV inputs. |
+| `safety_tests/runner.py` | Verifies audit reasons, clean records, cohort stability and HTTP responses. |
+| `safety_tests/__main__.py` | Runs the safety suite and writes aggregate Markdown and JSON reports. |
+| `safety_tests/test_safety.py` | Checks report generation, input preservation and failure redaction. |
 | `profiling/data_profiling.py` | Checks the source files and generates `profiling/data_quality_report.md`. |
 | `profiling/test_data_profiling.py` | Checks profiling rules and guards against disclosing source values. |
 | `ingestion/__main__.py` | Accepts the input folder and prints aggregate counts. |

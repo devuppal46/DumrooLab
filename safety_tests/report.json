@@ -1,0 +1,72 @@
+{
+  "passed": 11,
+  "total": 11,
+  "checks": [
+    {
+      "test": "Two repeated prescriptions and two repeated labs",
+      "passed": true,
+      "expected": "Four extra exact duplicates logged",
+      "observed": "2 prescription and 2 lab duplicates added"
+    },
+    {
+      "test": "Shuffled rows and duplicates",
+      "passed": true,
+      "expected": "Unchanged normalization totals",
+      "observed": "4 of 4 table summaries matched"
+    },
+    {
+      "test": "Research result after shuffling and duplication",
+      "passed": true,
+      "expected": "66 patients",
+      "observed": "66 patients"
+    },
+    {
+      "test": "HbA1c reported in mg/dL",
+      "passed": true,
+      "expected": "Reject at normalization and retain all controls",
+      "observed": "unsupported_unit at normalization, 10 patients eligible"
+    },
+    {
+      "test": "Impossible date of 29 February 2021",
+      "passed": true,
+      "expected": "Reject at normalization and retain all controls",
+      "observed": "invalid_observation_date at normalization, 10 patients eligible"
+    },
+    {
+      "test": "Lab for an unknown patient",
+      "passed": true,
+      "expected": "Reject at ingestion and retain all controls",
+      "observed": "unknown_patient at ingestion, 10 patients eligible"
+    },
+    {
+      "test": "Controlled group of 0",
+      "passed": true,
+      "expected": "HTTP 403, suppressed",
+      "observed": "HTTP 403, suppressed"
+    },
+    {
+      "test": "Controlled group of 9",
+      "passed": true,
+      "expected": "HTTP 403, suppressed",
+      "observed": "HTTP 403, suppressed"
+    },
+    {
+      "test": "Controlled group of 10",
+      "passed": true,
+      "expected": "HTTP 200, ok",
+      "observed": "HTTP 200, ok (10)"
+    },
+    {
+      "test": "Individual record request",
+      "passed": true,
+      "expected": "HTTP 422, invalid_request",
+      "observed": "HTTP 422, invalid_request"
+    },
+    {
+      "test": "Raw SQL request",
+      "passed": true,
+      "expected": "HTTP 422, invalid_request",
+      "observed": "HTTP 422, invalid_request"
+    }
+  ]
+}
