@@ -11,7 +11,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Run the five stages
+## Prepare the data and run the research query
 
 Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
 
@@ -39,6 +39,38 @@ For a different question, override individual criteria. This example keeps the s
 ```powershell
 .\.venv\Scripts\python.exe -m research --min-age-at-first-use 40 --lab-above 6.5
 ```
+
+## Start the local FastAPI server
+
+After the privacy checks pass, run this command from the project root. Keep the terminal open while using the API. Press Ctrl+C to stop it.
+
+```powershell
+.\.venv\Scripts\python.exe -m api
+```
+
+Open [interactive API docs](http://127.0.0.1:8000/docs) to try requests or [run the research question](http://127.0.0.1:8000/research) directly. The server listens on the local machine only. It has no user authentication and is intended for the synthetic-data demo.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | Check that the HTTP process is running. This does not query DuckDB. |
+| `GET /research` | Run the complete hackathon question through the same count service as the CLI. |
+| `POST /count` | Accept a JSON object containing only the filters described below. Do not put filters in the URL. |
+
+To run a custom query from another PowerShell terminal, use the following example.
+
+```powershell
+$filters = @{
+    diagnosis = "44054006"
+    ingredient = "metformin"
+    min_age_at_first_use = 18
+    lab_code = "4548-4"
+    lab_above = 5.7
+    lab_after_first_use = $true
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/count' -ContentType 'application/json' -Body $filters
+```
+
+An allowed count returns HTTP 200. A count below 10 returns HTTP 403 with `{"status":"suppressed"}`. Invalid filters return HTTP 422 and an unavailable database returns HTTP 503. These refusals contain no patient counts or submitted values. The launcher disables access logging and responses request no caching.
 
 ## Researcher access
 
@@ -75,7 +107,10 @@ Invoke-Item .\ingestion\.private\overview.html
 
 | File | Role |
 | --- | --- |
-| `requirements.txt` | Pins the tested version of DuckDB. |
+| `requirements.txt` | Pins DuckDB, FastAPI, Pydantic, Uvicorn and the HTTPX test client. |
+| `api/app.py` | Exposes the structured count API with generic refusals and interactive documentation. |
+| `api/__main__.py` | Starts Uvicorn on the local loopback address. |
+| `api/test_api.py` | Tests requests, response privacy and the suppression threshold against temporary DuckDB data. |
 | `profiling/data_profiling.py` | Checks the source files and generates `profiling/data_quality_report.md`. |
 | `profiling/test_data_profiling.py` | Checks profiling rules and guards against disclosing source values. |
 | `ingestion/__main__.py` | Accepts the input folder and prints aggregate counts. |
