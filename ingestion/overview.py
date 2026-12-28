@@ -7,6 +7,28 @@ import duckdb
 from .load import FIELDS, PRIVATE
 
 
+def normalization_section(db, schemas):
+    if not db.execute("""SELECT 1 FROM information_schema.tables
+            WHERE table_schema='clean' AND table_name='summary'""").fetchone():
+        return ""
+    for name in (*FIELDS, "medication_ingredients", "audit", "rule_counts", "summary"):
+        schemas["clean." + name] = db.execute(f"DESCRIBE clean.{name}").fetchall()
+    totals = db.execute("SELECT * FROM clean.summary ORDER BY source_file").fetchall()
+    rules = db.execute("SELECT * FROM clean.rule_counts ORDER BY source_file, rule_name").fetchall()
+    rows = "".join(f"<tr><th>{escape(name)}</th><td>{n:,}</td><td>{kept:,}</td>"
+                   f"<td>{rejected:,}</td><td>{fixed:,}</td></tr>"
+                   for name, n, kept, rejected, fixed in totals)
+    changes = "".join(f"<tr><th>{escape(name)}</th><td>{escape(rule.replace('_', ' '))}</td>"
+                      f"<td>{n:,}</td></tr>" for name, rule, n in rules)
+    return f"""<h2>Normalization results</h2>
+    <section><table><thead><tr><th>Source</th><th>Staged</th><th>Retained</th>
+    <th>Rejected</th><th>Corrected</th></tr></thead><tbody>{rows}</tbody></table></section>
+    <p>Corrected rows are included in retained counts. Rejected rows remain in staging.</p>
+    <details><summary>Changes by rule</summary><p>A row may match several rules.</p>
+    <section><table><thead><tr><th>Source</th><th>Rule</th><th>Rows</th></tr></thead>
+    <tbody>{changes}</tbody></table></section></details>"""
+
+
 def render(database):
     with duckdb.connect(str(database), read_only=True) as db:
         totals = db.execute("SELECT * FROM summary ORDER BY source_file").fetchall()
@@ -14,6 +36,7 @@ def render(database):
         schemas = {}
         for table in (*FIELDS, "audit", "summary"):
             schemas[table] = db.execute(f"DESCRIBE {table}").fetchall()
+        normalization = normalization_section(db, schemas)
 
     rows = []
     for filename, *counts in totals:
@@ -49,6 +72,7 @@ ul{{padding:0;list-style:none;font-size:14px}} li{{padding:4px 0;border-top:1px 
 <section><table><thead><tr><th>Source</th><th>Input</th><th>Retained</th><th>Duplicates</th>
 <th>Rejected</th></tr></thead><tbody>{''.join(rows)}</tbody></table></section>
 <p><strong>Audit</strong> &nbsp; {audit or 'No rows removed'}</p>
+{normalization}
 <h2>Table schemas</h2><p>Expand a table to see its columns and data types.</p>
 <article>{''.join(cards)}</article></html>"""
 
