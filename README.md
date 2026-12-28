@@ -1,209 +1,120 @@
-# Mini Clinical Data Platform
+# dumrooLab | Mini Clinical Data Platform
 
-Profile four synthetic clinical CSVs, normalize selected fields in DuckDB and count eligible patients. The original CSVs stay unchanged.
+**66 distinct patients** meet the Dumroo.ai Hackathon Problem 3 criteria in the supplied Coherent dataset.
 
-## Setup
+> How many patients were at least 18 when they first started metformin, had type 2 diabetes recorded at any time, and had at least one HbA1c result above 5.7% on a later day?
 
-Use Python 3.11 or newer. Run these commands from the project root in PowerShell. Skip the first command if the virtual environment already exists.
+```json
+{"status": "ok", "count": 66}
+```
+
+This is the observed result from the local CLI and both count endpoints. A separate calculation using the raw medication descriptions, calendar dates and decimal lab values selected the same patients. The result is recomputed for each input folder.
+
+[Quick start](#quick-start) · [Architecture](#architecture) · [Cohort logic](#cohort-logic) · [Audit totals](#audit-of-the-supplied-synthetic-folder) · [Safety demonstration](#run-the-safety-demonstration) · [Submission checklist](#submission-checklist)
+
+## Quick start
+
+Use Python 3.11 or newer. Run these commands from the repository root in PowerShell. Skip environment creation if you already have a working virtual environment.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-## Prepare the data and run the research query
-
-Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
+Extract the hackathon CSVs into one folder, then run the entire pipeline with one command.
 
 ```powershell
-.\.venv\Scripts\python.exe -m profiling.data_profiling --data-dir .\coherent-clinical-data-csv --report
-.\.venv\Scripts\python.exe -m ingestion --data-dir .\coherent-clinical-data-csv
-.\.venv\Scripts\python.exe -m normalization
-.\.venv\Scripts\python.exe -m privacy --data-dir .\coherent-clinical-data-csv
-.\.venv\Scripts\python.exe -m research
-.\.venv\Scripts\python.exe -m unittest -v
+.\.venv\Scripts\python.exe -m pipeline --data-dir .\coherent-clinical-data-csv
 ```
 
-Profiling writes an aggregate report. Ingestion replaces the previous database only after validation. Run normalization after every ingestion to rebuild the `clean` schema in the same database. The privacy command checks the approved clinical columns, patient linkage and orphan records. It exits with a failure code if any check fails. Research reads the normalized tables and prints a privacy-checked result. The last command runs all test suites.
+On macOS or Linux, use the virtual environment's `bin/python` executable. Replace the folder with any compatible synthetic dataset. The loader checks column names and permits reordered columns.
 
-## Run the safety demonstration
+| File | Link | Information used |
+| --- | --- | --- |
+| `patients.csv` | `Id` | Birth and death dates |
+| `conditions.csv` | `PATIENT` | Diagnosis code and start/stop dates |
+| `medications.csv` | `PATIENT` | Product code, description and start/stop dates |
+| `observations.csv` | `PATIENT` | Test code, date, type, result and unit |
 
-Use this command from the project root. The API server does not need to be running.
+The command writes aggregate audit counts to standard error and one JSON response to standard output. A suppressed result is a valid outcome. A failed stage exits with a nonzero status. Profiling, safety demonstrations and the web UI are optional separate commands.
 
-```powershell
-.\.venv\Scripts\python.exe -m safety_tests --data-dir .\coherent-clinical-data-csv
+**Before rebuilding**, close any process holding the database open. Ingestion replaces the local database after staging checks pass. Normalization and privacy verification follow. If either fails, resolve the issue before serving the database. Preserve the existing private linkage key across runs.
+
+## Architecture
+
+The pipeline prepares the data offline. Researchers interact with a count service that opens the prepared DuckDB file read-only. The server can answer a query without loading the CSVs or the linkage key.
+
+```mermaid
+flowchart TD
+    CSV["Four synthetic CSVs"] --> Load["Validate rows and replace patient IDs"]
+    CSV --> Profile["Optional raw data profile"]
+    Load --> Stage[("DuckDB staging tables")]
+    Load --> Audit["Private audit logs"]
+    Stage --> Clean["Normalize dates, drugs and lab units"]
+    Clean --> Audit
+    Clean --> Tables[("Clean clinical tables")]
+    Tables --> Verify{"Schema and links verified?"}
+    Verify -->|No| Stop["Stop the pipeline"]
+    Verify -->|Yes| Count["Count service"]
+    Count --> CLI["CLI result"]
+    Count --> API["FastAPI and Research Explorer"]
 ```
 
-The suite builds temporary databases, runs ingestion, normalization and privacy checks, then sends requests through FastAPI in the same process. It leaves the source files and the demo database untouched. The command returns a nonzero exit code if any check fails.
+The verification step gates the pipeline result. The standalone API assumes an operator has already verified the database. A healthy HTTP process alone cannot establish that a database upload is complete.
 
-| Demonstration | What must happen |
+| Responsibility | Where to look |
 | --- | --- |
-| Shuffled prescriptions and observations | Shuffle blocks of up to 4,096 records. Add two copies of one prescription and two copies of one lab. Verify four additional duplicate entries, identical normalization totals and the same research response on both API routes. |
-| HbA1c in mg/dL | Normalization rejects the injected row as `unsupported_unit`. |
-| 29 February 2021 | Normalization rejects the impossible date as `invalid_observation_date`. |
-| Unknown patient | Ingestion rejects the lab as `unknown_patient`. |
-| Threshold of ten | Controlled groups of zero and nine receive identical HTTP 403 refusals without a count. Ten returns HTTP 200 and the count. |
-| Individual records or raw SQL | Both requests receive HTTP 422 without echoing the submitted values. |
+| One-command run and aggregate logs | [pipeline.py](pipeline.py) |
+| Source profile and data dictionary | [Profiler](profiling/data_profiling.py) and [raw data report](profiling/data_quality_report.md) |
+| Ingestion, duplicate detection and private keys | [Loader](ingestion/load.py) and [pseudonymizer](privacy/pseudonymization.py) |
+| Date and unit conversion, medication dictionary | [Normalization](normalization/normalize.py) and [rules](normalization/rules.py) |
+| Source linkage and release threshold | [Verification](privacy/checks.py) and [count service](privacy/access.py) |
+| Reference criteria and SQL | [Cohort builder](research/cohort.py) |
+| Web application and operator views | [FastAPI](api/app.py), [dashboard](api/dashboard.py) and [React explorer](frontend/src/Explorer.tsx) |
+| Fault injection and reproducibility | [Test fixtures](safety_tests/fixtures.py) and [safety runner](safety_tests/runner.py) |
 
-Each bad row runs separately alongside ten valid synthetic controls. The suite checks the exact audit entry, the absence of the bad row from the clean table and the result for the controls. The known group sizes come from the test design. They reveal no suppressed counts from the supplied dataset.
+## Cohort logic
 
-Open [the safety report](safety_tests/report.md) for the demo. The same checks are available as [JSON](safety_tests/report.json) for the operator dashboard. Both reports are regenerated on each run. The ordinary unit test command uses a small temporary dataset to check the suite itself.
+Each decision is made for one pseudonymous patient. The minimum start date is computed across all matching prescriptions **before** testing age. This prevents a refill after the 18th birthday from hiding an earlier start.
 
-## Research question
+```mermaid
+flowchart TD
+    A["Find prescriptions containing metformin"] --> B["Earliest start per patient"]
+    B --> C{"At least 18 on that date?"}
+    C -->|Yes| D{"Diabetes code 44054006 on any date?"}
+    D -->|Yes| E{"One later HbA1c above 5.7%?"}
+    E -->|Yes| F["Count this patient once"]
+    C -->|No| X["Exclude"]
+    D -->|No| X
+    E -->|No| X
+```
 
-Run `python -m research` with the project environment active. The command uses the existing database and returns a JSON count or a fixed status.
+| Cumulative filter on the supplied folder | Distinct patients |
+| --- | ---: |
+| At least one metformin prescription | 215 |
+| Also aged 18 or older at first use | 215 |
+| Also diagnosed with diabetes at any time | 215 |
+| Also had a qualifying later HbA1c | **66** |
 
-1. Find the earliest metformin start for each patient across formulations and combination products. Require the patient to have reached age 18 by that first day. A later prescription cannot change eligibility. DuckDB calendar arithmetic treats February 28 as the anniversary of a February 29 birth in non-leap years.
-2. Require a type 2 diabetes diagnosis (SNOMED 44054006) on any date, even after the test.
-3. Require a single HbA1c result (LOINC 4548-4) above 5.7% on a strictly later calendar day. Exactly 5.7% and same-day results are excluded. Count each patient once.
+The age and diagnosis checks happen to leave the same group in this dataset. [Boundary tests](research/test_cohort.py) change the patient histories to show that both filters work.
 
-For a different question, override individual criteria. This example keeps the same drug, diagnosis and lab and changes the minimum age and threshold.
+| Example | Decision and reason |
+| --- | --- |
+| First use on the 18th birthday | Passes the age test. A February 29 birthday uses February 28 in a non-leap anniversary year. |
+| First use at 17, refill at 19 | Fails the age test. |
+| Diagnosis recorded after the qualifying lab | Passes the diagnosis test. The SNOMED code is 44054006. |
+| HbA1c of 6.1% later on the first treatment day | Fails the date test. Calendar days are used as written. |
+| Earlier result of 7% and later result of exactly 5.7% | Fails. The same measurement must satisfy both the date and value criteria. |
+| Three later results above 5.7% | One patient qualifies. The query checks LOINC 4548-4 and the percent unit. |
+
+To rerun the reference question or change its thresholds on an existing database, use the research CLI.
 
 ```powershell
+.\.venv\Scripts\python.exe -m research
 .\.venv\Scripts\python.exe -m research --min-age-at-first-use 40 --lab-above 6.5
 ```
 
-## Run CohortLab
-
-After preparing the data, build the React frontend once with Node.js 24 and npm. Repeat the build after frontend changes. FastAPI serves the generated files and the API on the same port.
-
-```powershell
-npm.cmd --prefix frontend ci
-npm.cmd --prefix frontend run build
-```
-
-Start the app from the project root. Keep this terminal open and press Ctrl+C to stop it.
-
-```powershell
-.\.venv\Scripts\python.exe -m api
-```
-
-Open [Research Explorer](http://127.0.0.1:8000/). It runs the hackathon query against DuckDB on load. To demonstrate the privacy rule, change the HbA1c threshold to 500 and select **Run query**. The supplied dataset returns **Count withheld**. Use **Load preset** to restore the original question.
-
-**Save query** stores the name and filters in this browser. The history holds the last 25 successful or suppressed results in the current tab. Rerunning a query always calls the server. For local UI development, keep FastAPI running and use `npm.cmd --prefix frontend run dev` in another terminal.
-
-### Optional operator reports
-
-Overview, Data quality and Privacy & safety are locked by default. To demonstrate them, start the server with a temporary token using these commands in the same PowerShell window.
-
-```powershell
-$env:COHORT_OPERATOR_TOKEN = .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
-$env:COHORT_OPERATOR_TOKEN | Set-Clipboard
-.\.venv\Scripts\python.exe -m api
-```
-
-Select **Overview** and paste the token. Reports show aggregate ingestion and normalization totals from DuckDB and the last saved safety run. **Lock reports** or reload to clear the in-memory report. Keep the token private and clear the clipboard after use.
-
-### Optional single-service container
-
-The Dockerfile builds React and runs FastAPI. The image excludes the source CSVs, DuckDB database and linkage key. Mount the prepared synthetic database read-only. The container user needs read access to that file.
-
-```powershell
-docker build -t cohortlab .
-$db = (Resolve-Path .\ingestion\.private\clinical.duckdb).Path
-docker run --rm -p 127.0.0.1:8000:8000 --mount "type=bind,source=$db,target=/app/ingestion/.private/clinical.duckdb,readonly" cohortlab
-```
-
-For hosted use, provide the database at the same path on a private volume. The server reads `PORT` and defaults to 8000. Only operator reports require authentication. Keep the demo restricted to synthetic data.
-
-## FastAPI routes
-
-Open the [interactive API docs](http://127.0.0.1:8000/docs) or [run the research question as JSON](http://127.0.0.1:8000/api/research). Existing JSON clients can still use `/health`, `/research` and `/count`. Browser navigation to `/research` opens the explorer.
-
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /api/health` | Check that the HTTP process is running. This does not query DuckDB. |
-| `GET /api/catalog` | Read the reference query, supported ingredients, lab units and reporting threshold. |
-| `GET /api/research` | Run the complete hackathon question through the same count service as the CLI. |
-| `POST /api/count` | Accept a JSON object containing only the filters described below. Do not put filters in the URL. |
-| `GET /api/operator` | Read aggregate pipeline reports with the server-configured bearer token. |
-
-To run a custom query from another PowerShell terminal, use the following example.
-
-```powershell
-$filters = @{
-    diagnosis = "44054006"
-    ingredient = "metformin"
-    min_age_at_first_use = 18
-    lab_code = "4548-4"
-    lab_above = 5.7
-    lab_after_first_use = $true
-} | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/count' -ContentType 'application/json' -Body $filters
-```
-
-An allowed count returns HTTP 200. A count below 10 returns HTTP 403 with `{"status":"suppressed"}`. Invalid filters return HTTP 422 and an unavailable database returns HTTP 503. These refusals contain no patient counts or submitted values. The launcher disables access logging and responses request no caching.
-
-## Researcher access
-
-Keep DuckDB, the source files, the linkage key, the audit tables and operator reports private. Direct filesystem access bypasses the application controls. The database contains dates and clinical text, even after patient IDs have been pseudonymized.
-
-The internal Python interface accepts structured filters and returns only a distinct patient count or a fixed status. For example, this request counts patients with a numeric HbA1c above 5.7% at any time.
-
-```python
-from privacy.access import CountService
-
-result = CountService().count({"lab_code": "4548-4", "lab_above": 5.7})
-```
-
-Combine a SNOMED `diagnosis`, a generic `ingredient` and a paired `lab_code` and `lab_above` as needed. Each condition must hold for the same patient. Lab thresholds use the normalized unit for the code. With an ingredient, set `min_age_at_first_use` to a whole number of years from 0 through 150. With both ingredient and lab filters, set `lab_after_first_use` to `True` to require a later test. Omit these optional filters for any-age, any-time queries. SQL, requested output columns, patient keys and arbitrary filters are refused. The database path is trusted application configuration.
-
-DuckDB suppresses the count before returning results to Python. A match of 0 through 9 always returns `{"status": "suppressed"}`. A match of 10 returns `{"status": "ok", "count": 10}`. Duplicate events never increase the patient count.
-
-### Overlapping queries
-
-Two allowed groups can differ by one person. If a researcher knows who was excluded, subtracting the counts can disclose that person's membership. The single-query threshold alone cannot prevent this.
-
-For a shared deployment, keep a protected history of released cohorts per dataset across accounts. Before releasing another count, compare the proposed cohort with prior releases, including intersections and differences. Refuse the query if the new partition isolates a nonempty group of fewer than ten. Apply query budgets, audit repeated attempts and require review when combinations cannot be checked reliably. This is a proposed safeguard. The current implementation enforces the individual count threshold only.
-
-## Inspect DuckDB locally
-
-Generate a read-only snapshot after each run. Open it in a browser to inspect row counts, removal reasons, normalization rules and column types. The snapshot omits individual records.
-
-```powershell
-.\.venv\Scripts\python.exe -m ingestion.overview
-Invoke-Item .\ingestion\.private\overview.html
-```
-
-## Project files
-
-| File | Role |
-| --- | --- |
-| `requirements.txt` | Pins DuckDB, FastAPI, Pydantic, Uvicorn and the HTTPX test client. |
-| `api/app.py` | Exposes the structured count API with generic refusals and interactive documentation. |
-| `api/dashboard.py` | Serves the React build, filter catalog and restricted operator summaries. |
-| `frontend/src/main.tsx` | Manages navigation, saved filters, session history and API requests. |
-| `frontend/src/Explorer.tsx` | Builds queries and displays counts, suppression and plain-language summaries. |
-| `frontend/src/Operations.tsx` | Displays operator reports and safety checks. |
-| `frontend/src/data.ts` | Defines shared types, filter labels, presets and the count client. |
-| `frontend/src/styles.css`, `Helix.tsx`, `mark.svg` | Provide responsive styling, the result illustration and the brand mark. |
-| `api/__main__.py` | Starts Uvicorn on the local loopback address. |
-| `api/test_api.py` | Tests requests, response privacy and the suppression threshold against temporary DuckDB data. |
-| `safety_tests/fixtures.py` | Creates a shuffled copy and small controlled CSV inputs. |
-| `safety_tests/runner.py` | Verifies audit reasons, clean records, cohort stability and HTTP responses. |
-| `safety_tests/__main__.py` | Runs the safety suite and writes aggregate Markdown and JSON reports. |
-| `safety_tests/test_safety.py` | Checks report generation, input preservation and failure redaction. |
-| `profiling/data_profiling.py` | Checks the source files and generates `profiling/data_quality_report.md`. |
-| `profiling/test_data_profiling.py` | Checks profiling rules and guards against disclosing source values. |
-| `ingestion/__main__.py` | Accepts the input folder and prints aggregate counts. |
-| `ingestion/load.py` | Validates headers and links, records removals and builds DuckDB tables. |
-| `privacy/pseudonymization.py` | Manages the local secret and generates a stable pseudonym for each accepted patient before ingestion writes to DuckDB. |
-| `privacy/test_pseudonymization.py` | Checks consistent pseudonyms and rejection of invalid keys. |
-| `privacy/access.py` | Validates filters, binds query parameters and suppresses small counts. |
-| `privacy/checks.py` | Checks the clinical schema and verifies patient pseudonyms against the source file. |
-| `privacy/test_access.py` | Tests suppression, invalid filters, generic errors and broken patient links. |
-| `research/cohort.py` | Defines the research question and builds a parameterized distinct-patient count. |
-| `research/__main__.py` | Runs the question through the count service with optional overrides. |
-| `research/test_cohort.py` | Checks timing, age, repeated events, drug combinations and suppression from CSV through DuckDB. |
-| `ingestion/overview.py` | Reads DuckDB in read-only mode and creates a local HTML snapshot. |
-| `normalization/normalize.py` | Builds typed tables, audits and rule counts in one transaction. |
-| `normalization/rules.py` | Maps medication codes to ingredients and numeric lab codes to target units. |
-| `normalization/test_normalization.py` | Tests date boundaries, medication combinations, units, invalid inputs and repeatability. |
-| `ingestion/test_ingestion.py` | Tests malformed rows, conflicts, duplicates, private linkage and failed rebuilds in temporary folders. |
-| `ingestion/.private/clinical.duckdb` | Local staging database with four clinical tables, `audit` and `summary`. |
-| `ingestion/.private/link.key` | Local secret used to derive consistent patient keys across runs. |
-
-## How to interpret the counts
+## Ingestion and audit trail
 
 For each file, **input = retained + duplicates + rejected**. The loader uses the same headers as the profiler. Each removed record gets one reason in the private audit table, along with its filename and logical CSV record number. The header is record 1, even when a later record spans multiple lines.
 
@@ -248,3 +159,183 @@ These are observed totals for this folder. The pipeline recomputes them on every
 The `review_` counts flag dates outside the recorded lifetime and keep the written dates. There were 141 medication starts, 195 medication stops and 2,080 observations after the recorded death date. These counts can overlap. The observations include 1,502 cause-of-death records and 525 annual summary measures. None were HbA1c tests. No first metformin start fell after death.
 
 Unit labels cannot establish that every source value is on the right scale. The 12,773 globulin values already labeled g/L range from 2.0 to 3.5, while the ten converted values range from 24 to 40 g/L. Protein (2885-2) also shows different scales under the same g/dL label. Verify the source before interpreting thresholds for these tests. The pipeline follows the supplied labels and does not infer a factor of ten from the distribution.
+
+## Researcher access
+
+The loader trims each patient ID and derives a stable pseudonym with HMAC-SHA256 and a private 32-byte key. It uses that pseudonym in every clinical table. Names, addresses, government identifiers, payer IDs and encounter IDs are excluded from the selected columns. The source row number is retained privately so an operator can investigate a rejected record.
+
+```mermaid
+flowchart TD
+    Request["Structured count request"] --> Valid{"Allowed fields and values?"}
+    Valid -->|No| Invalid["422 Invalid request"]
+    Valid -->|Yes| Query["Bind parameters and count distinct patients"]
+    Query -->|Database error| Error["503 Unavailable"]
+    Query -->|Success| Threshold{"At least 10 patients?"}
+    Threshold -->|No| Withhold["403 Suppressed"]
+    Threshold -->|Yes| Return["200 Count only"]
+```
+
+The same rule applies to every combination of filters. The database replaces a small count with NULL before the result reaches Python. The API rejects raw SQL, patient identifiers and requests for individual records.
+
+Keep DuckDB, the source files, the linkage key, the audit tables and operator reports private. Direct filesystem access bypasses the application controls. The database contains dates and clinical text, even after patient IDs have been pseudonymized.
+
+The internal Python interface accepts structured filters and returns only a distinct patient count or a fixed status. For example, this request counts patients with a numeric HbA1c above 5.7% at any time.
+
+```python
+from privacy.access import CountService
+
+result = CountService().count({"lab_code": "4548-4", "lab_above": 5.7})
+```
+
+Combine a SNOMED `diagnosis`, a generic `ingredient` and a paired `lab_code` and `lab_above` as needed. Each condition must hold for the same patient. Lab thresholds use the normalized unit for the code. With an ingredient, set `min_age_at_first_use` to a whole number of years from 0 through 150. With both ingredient and lab filters, set `lab_after_first_use` to `True` to require a later test. Omit these optional filters for any-age, any-time queries. SQL, requested output columns, patient keys and arbitrary filters are refused. The database path is trusted application configuration.
+
+DuckDB suppresses the count before returning results to Python. A match of 0 through 9 always returns `{"status": "suppressed"}`. A match of 10 returns `{"status": "ok", "count": 10}`. Duplicate events never increase the patient count.
+
+### Overlapping queries
+
+Two allowed groups can differ by one person. If a researcher knows who was excluded, subtracting the counts can disclose that person's membership. The single-query threshold alone cannot prevent this.
+
+For a shared deployment, keep a protected history of released cohorts per dataset across accounts. Before releasing another count, compare the proposed cohort with prior releases, including intersections and differences. Refuse the query if the new partition isolates a nonempty group of fewer than ten. Apply query budgets, audit repeated attempts and require review when combinations cannot be checked reliably. This is a proposed safeguard. The current implementation enforces the individual count threshold only.
+
+## Run dumrooLab
+
+After preparing the data, build the React frontend once with Node.js 24 and npm. Repeat the build after frontend changes. FastAPI serves the generated files and the API on the same port.
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+```
+
+Start the app from the project root. Keep this terminal open and press Ctrl+C to stop it.
+
+```powershell
+.\.venv\Scripts\python.exe -m api
+```
+
+Open [Research Explorer](http://127.0.0.1:8000/). It runs the hackathon query against DuckDB on load. To demonstrate the privacy rule, change the HbA1c threshold to 500 and select **Run query**. The supplied dataset returns **Count withheld**. Use **Load preset** to restore the original question.
+
+**Save query** stores the name and filters in this browser. The history holds the last 25 successful or suppressed results in the current tab. Rerunning a query always calls the server. For local UI development, keep FastAPI running and use `npm.cmd --prefix frontend run dev` in another terminal.
+
+### Optional operator reports
+
+Overview, Data quality and Privacy & safety are locked by default. To demonstrate them, start the server with a temporary token using these commands in the same PowerShell window.
+
+```powershell
+$env:COHORT_OPERATOR_TOKEN = .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:COHORT_OPERATOR_TOKEN | Set-Clipboard
+.\.venv\Scripts\python.exe -m api
+```
+
+Select **Overview** and paste the token. Reports show aggregate ingestion and normalization totals from DuckDB and the last saved safety run. **Lock reports** or reload to clear the in-memory report. Keep the token private and clear the clipboard after use.
+
+### Optional single-service container
+
+The Dockerfile builds React and runs FastAPI. The image excludes the source CSVs, DuckDB database and linkage key. Mount the prepared synthetic database read-only. The container user needs read access to that file.
+
+```powershell
+docker build -t dumroolab .
+$db = (Resolve-Path .\ingestion\.private\clinical.duckdb).Path
+docker run --rm -p 127.0.0.1:8000:8000 --mount "type=bind,source=$db,target=/app/ingestion/.private/clinical.duckdb,readonly" dumroolab
+```
+
+For hosted use, provide the database at the same path on a private volume. The server reads `PORT` and defaults to 8000. Only operator reports require authentication. Keep the demo restricted to synthetic data.
+
+## FastAPI routes
+
+Open the [interactive API docs](http://127.0.0.1:8000/docs) or [run the research question as JSON](http://127.0.0.1:8000/api/research). Existing JSON clients can still use `/health`, `/research` and `/count`. Browser navigation to `/research` opens the explorer.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/health` | Check that the HTTP process is running. This does not query DuckDB. |
+| `GET /api/catalog` | Read the reference query, supported ingredients, lab units and reporting threshold. |
+| `GET /api/research` | Run the complete hackathon question through the same count service as the CLI. |
+| `POST /api/count` | Accept a JSON object containing only the filters described below. Do not put filters in the URL. |
+| `GET /api/operator` | Read aggregate pipeline reports with the server-configured bearer token. |
+
+To run a custom query from another PowerShell terminal, use the following example.
+
+```powershell
+$filters = @{
+    diagnosis = "44054006"
+    ingredient = "metformin"
+    min_age_at_first_use = 18
+    lab_code = "4548-4"
+    lab_above = 5.7
+    lab_after_first_use = $true
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/count' -ContentType 'application/json' -Body $filters
+```
+
+An allowed count returns HTTP 200. A count below 10 returns HTTP 403 with `{"status":"suppressed"}`. Invalid filters return HTTP 422 and an unavailable database returns HTTP 503. These refusals contain no patient counts or submitted values. The launcher disables access logging and responses request no caching.
+
+## Run individual stages
+
+Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `medications.csv` and `observations.csv`.
+
+```powershell
+.\.venv\Scripts\python.exe -m profiling.data_profiling --data-dir .\coherent-clinical-data-csv --report
+.\.venv\Scripts\python.exe -m ingestion --data-dir .\coherent-clinical-data-csv
+.\.venv\Scripts\python.exe -m normalization
+.\.venv\Scripts\python.exe -m privacy --data-dir .\coherent-clinical-data-csv
+.\.venv\Scripts\python.exe -m research
+.\.venv\Scripts\python.exe -m unittest -v
+```
+
+Profiling writes an aggregate report. Ingestion replaces the previous database only after validation. Run normalization after every ingestion to rebuild the `clean` schema in the same database. The privacy command checks the approved clinical columns, patient linkage and orphan records. It exits with a failure code if any check fails. Research reads the normalized tables and prints a privacy-checked result. The last command runs all test suites.
+
+## Inspect DuckDB locally
+
+Generate a read-only snapshot after each run. Open it in a browser to inspect row counts, removal reasons, normalization rules and column types. The snapshot omits individual records.
+
+```powershell
+.\.venv\Scripts\python.exe -m ingestion.overview
+Invoke-Item .\ingestion\.private\overview.html
+```
+
+## Run the safety demonstration
+
+Use this command from the project root. The API server does not need to be running.
+
+```powershell
+.\.venv\Scripts\python.exe -m safety_tests --data-dir .\coherent-clinical-data-csv
+```
+
+The suite builds temporary databases, runs ingestion, normalization and privacy checks, then sends requests through FastAPI in the same process. It leaves the source files and the demo database untouched. The command returns a nonzero exit code if any check fails.
+
+| Demonstration | What must happen |
+| --- | --- |
+| Shuffled prescriptions and observations | Shuffle blocks of up to 4,096 records. Add two copies of one prescription and two copies of one lab. Verify four additional duplicate entries, identical normalization totals and the same research response on both API routes. |
+| HbA1c in mg/dL | Normalization rejects the injected row as `unsupported_unit`. |
+| 29 February 2021 | Normalization rejects the impossible date as `invalid_observation_date`. |
+| Unknown patient | Ingestion rejects the lab as `unknown_patient`. |
+| Threshold of ten | Controlled groups of zero and nine receive identical HTTP 403 refusals without a count. Ten returns HTTP 200 and the count. |
+| Individual records or raw SQL | Both requests receive HTTP 422 without echoing the submitted values. |
+
+Each bad row runs separately alongside ten valid synthetic controls. The suite checks the exact audit entry, the absence of the bad row from the clean table and the result for the controls. The known group sizes come from the test design. They reveal no suppressed counts from the supplied dataset.
+
+Open [the safety report](safety_tests/report.md) for the demo. The same checks are available as [JSON](safety_tests/report.json) for the operator dashboard. Both reports are regenerated on each run. The ordinary unit test command uses a small temporary dataset to check the suite itself.
+
+## Submission checklist
+
+| Problem 3 requirement | Evidence or remaining action |
+| --- | --- |
+| Reusable code and setup | The quick start runs all required stages with one folder argument. The supplied rows and result are examples in documentation. |
+| Ingestion, cleaning and traceability | The audit table above accounts for every input row. The private logs record the file, logical row and reason. |
+| Stable linkage and privacy | Keyed patient pseudonyms, excluded identifying columns, source-to-database checks and suppression below ten. The overlapping-query section describes the additional protection a shared service would need. |
+| Count by diagnosis, drug or lab | The reference and custom endpoints share the same SQL builder and release rule. |
+| At least three deliberately bad inputs | [Safety report](safety_tests/report.md) covers a wrong unit, impossible date and unknown patient alongside API refusals. |
+| Short recorded demo | Record and attach the walkthrough below. The automated report provides evidence for the recording. |
+| One-page design, limits and AI log | [Submission notes](SUBMISSION.md) cover the implementation and review. Check the AI log against any additional tools used during development. |
+| Original feature, optional | The 1,249 repeated observations inspired a test that shuffles and duplicates input rows, then checks whether the outcome changes. |
+| Date shifting, optional | Omitted. The reference implementation keeps calendar dates as supplied. Any future shift must preserve birthday eligibility and event order. |
+
+### Suggested 90-second demo
+
+1. **0–20 seconds.** Open Research Explorer, load the preset and show the result of 66. Explain the earliest start, the birthday check and the later-day rule.
+2. **20–40 seconds.** Show Data quality or the aggregate audit table. Point out the 1,249 duplicates, 70 corrected medication stops and 14,640 ambiguous units.
+3. **40–65 seconds.** Open the safety report. Show the three isolated bad inputs and how each was rejected. Show that shuffling and duplicating records leaves the result unchanged.
+4. **65–90 seconds.** Raise the HbA1c threshold to 500 and run the query. Show the withheld response, then restore the preset. Keep keys, tokens and source records off screen.
+
+### Data and submission boundaries
+
+The synthetic Coherent Data Set is provided by MITRE under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). dumrooLab selects fields, pseudonymizes patient linkage, removes exact duplicates and normalizes dates, medications and lab units. Use the four files supplied with the problem and synthetic test cases derived from their schema. Exclude the CSVs, private databases, keys, environment files and credentials from the submission.
