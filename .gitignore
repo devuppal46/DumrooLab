@@ -1,5 +1,8 @@
 # Dataset
 coherent-clinical-data-csv/
+ingestion/.private/
+*.duckdb
+*.duckdb.wal
 
 # Python
 __pycache__/
