@@ -142,12 +142,22 @@ def ingest(folder, directory=PRIVATE):
         pseudonymizer = PatientPseudonymizer(directory / "link.key", allow_create=not dest.exists())
     except LinkageError as exc:
         raise LoadError(str(exc)) from exc
+    tag = pseudonymizer.linkage_tag()
+    if dest.exists():
+        with duckdb.connect(str(dest), read_only=True) as previous:
+            # Databases built before this check acquire a tag on the next rebuild.
+            if previous.execute("""SELECT 1 FROM information_schema.tables
+                    WHERE table_schema='main' AND table_name='linkage'""").fetchone():
+                if previous.execute("SELECT tag FROM main.linkage").fetchall() != [(tag,)]:
+                    raise LoadError("Private linkage key changed. Restore it before rebuilding.")
     patients = {}
     with TemporaryDirectory(dir=directory) as tmp:
         staging = Path(tmp) / dest.name
         with duckdb.connect(str(staging)) as db:
             db.execute("BEGIN TRANSACTION")
             create_tables(db)
+            db.execute("CREATE TABLE linkage (tag BLOB NOT NULL)")
+            db.execute("INSERT INTO linkage VALUES (?)", [tag])
             for name in FIELDS:
                 load_file(db, folder, name, patients, pseudonymizer)
             results = db.execute("SELECT * FROM summary ORDER BY source_file").fetchall()

@@ -174,7 +174,7 @@ function App() {
     return () => window.removeEventListener('popstate', pop)
   }, [])
   useEffect(() => {
-    document.title = names[page] + ' | CohortLab'
+    document.title = names[page] + ' | dumrooLab'
   }, [page])
   useEffect(() => {
     try {
@@ -229,7 +229,7 @@ function App() {
         <button className="brand" onClick={() => navigate('research')}>
           <img alt="" src={mark} />
           <span>
-            Cohort<span>Lab</span>
+            dumroo<span>Lab</span>
           </span>
         </button>
         {sections.map((s) => (
@@ -570,7 +570,7 @@ function App() {
             <>
               <h2>Coherent dataset</h2>
               <p>
-                Synthetic clinical data from MITRE, licensed under CC BY 4.0. CohortLab links patients,
+                Synthetic clinical data from MITRE, licensed under CC BY 4.0. dumrooLab links patients,
                 conditions, medications and observations using pseudonyms.
               </p>
               <p>

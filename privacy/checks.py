@@ -6,6 +6,8 @@ from pathlib import Path
 import duckdb
 
 from normalization.normalize import DATABASE
+from ingestion.load import FIELDS
+from profiling.data_profiling import SCHEMA
 from .pseudonymization import PatientPseudonymizer
 
 
@@ -18,6 +20,45 @@ APPROVED_COLUMNS = {
 }
 
 
+def source_links_match(db, data_dir, pseudonyms):
+    """Compare every staged link with its CSV record, including gaps for removals."""
+    keys = {}
+    for name in FIELDS:
+        filename = name + ".csv"
+        rows = db.execute(f"""
+            SELECT source_row, patient_key FROM main.{name}
+            UNION ALL SELECT source_row, NULL FROM main.audit WHERE source_file = ?
+            ORDER BY source_row
+        """, [filename])
+        with (Path(data_dir) / filename).open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.reader(stream, strict=True)
+            header = next(reader, [])
+            if sorted(header) != sorted(SCHEMA[name]):
+                return False
+            index = header.index("Id" if name == "patients" else "PATIENT")
+            expected_row = 2
+            for batch in iter(lambda: rows.fetchmany(8192), []):
+                for number, key in batch:
+                    row = next(reader, None)
+                    if row is None or number != expected_row:
+                        return False
+                    expected_row += 1
+                    if key is None:  # Ingestion audit entry
+                        continue
+                    if len(row) != len(header) or not row[index].strip():
+                        return False
+                    pid = row[index].strip()
+                    if name == "patients":
+                        if pid in keys:
+                            return False
+                        keys[pid] = pseudonyms.patient_key(pid)
+                    if keys.get(pid) != key:
+                        return False
+            if next(reader, None) is not None:
+                return False
+    return bool(keys) and len(set(keys.values())) == len(keys)
+
+
 def verify(data_dir, database=DATABASE):
     """Return boolean checks only. Never print a mismatching ID or row."""
     pseudonyms = PatientPseudonymizer(Path(database).with_name("link.key"), allow_create=False)
@@ -26,16 +67,10 @@ def verify(data_dir, database=DATABASE):
             {r[0] for r in db.execute(f"DESCRIBE clean.{name}").fetchall()} == set(fields.split())
             for name, fields in APPROVED_COLUMNS.items()
         )
-        expected = dict(db.execute("SELECT source_row, patient_key FROM main.patients").fetchall())
-        linked = bool(expected) and len(set(expected.values())) == len(expected)
-        with (Path(data_dir) / "patients.csv").open(encoding="utf-8-sig", newline="") as stream:
-            reader = csv.reader(stream, strict=True)
-            id_index = next(reader, []).index("Id")
-            for number, row in enumerate(reader, 2):
-                if number in expected:
-                    linked &= expected.pop(number) == pseudonyms.patient_key(row[id_index])
-        linked &= not expected
-        for name in ("patients", "conditions", "medications", "observations"):
+        linked = source_links_match(db, data_dir, pseudonyms)
+        for name, fields in FIELDS.items():
+            staged = {r[0] for r in db.execute(f"DESCRIBE main.{name}").fetchall()}
+            schema_ok &= staged == {"source_row", "patient_key", *fields}
             if db.execute(f"""SELECT 1 FROM clean.{name} c
                 ANTI JOIN main.{name} s USING (source_row, patient_key) LIMIT 1""").fetchone():
                 linked = False

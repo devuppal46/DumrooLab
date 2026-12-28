@@ -1,6 +1,7 @@
 """Use the actual pipeline with controlled cohorts at the reporting threshold."""
 
 import csv
+import shutil
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -67,6 +68,20 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(CountService(missing).count({"ingredient": "metformin"}),
                          {"status": "unavailable"})
         self.assertFalse(missing.exists())
+
+    def test_wrong_known_patient_in_both_layers_is_detected(self):
+        copy = self.database.with_name("swapped.duckdb")
+        shutil.copyfile(self.database, copy)
+        with duckdb.connect(str(copy)) as db:
+            for layer in ("main", "clean"):
+                db.execute(f"""UPDATE {layer}.observations
+                    SET patient_key = (SELECT patient_key FROM main.patients WHERE source_row=3)
+                    WHERE source_row=2""")
+            db.execute("ALTER TABLE main.conditions ADD COLUMN encounter VARCHAR")
+        checks = verify(self.folder, copy)
+        self.assertTrue(checks["no orphan records"])
+        self.assertFalse(checks["stable patient linkage"])
+        self.assertFalse(checks["approved clinical columns"])
 
     def test_checks_detect_changed_key_and_unexpected_columns(self):
         self.assertTrue(all(verify(self.folder, self.database).values()))

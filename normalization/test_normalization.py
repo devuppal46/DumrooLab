@@ -78,6 +78,68 @@ class NormalizationTests(unittest.TestCase):
                          [("invalid_birthdate",), ("patient_excluded",)])
         self.assertEqual(self.query("SELECT count(*) FROM clean.conditions"), [(0,)])
 
+    def test_drug_code_agreement_and_compact_combinations(self):
+        with duckdb.connect(str(self.path)) as db:
+            db.executemany("INSERT INTO medications VALUES (?, ?, '2024-01-02', '', ?, ?, '', '')", [
+                (2, self.key, "857005", "Acetaminophen 325 MG / HYDROcodone Bitartrate 7.5 MG Oral Tablet"),
+                (3, self.key, "1049221", "Acetaminophen 325 MG / oxyCODONE Hydrochloride 5 MG"),
+                (4, self.key, "860975", "Aspirin 81 MG"),
+                (5, self.key, "860975", ""),
+                (6, self.key, "new", "Metformin 850 MG+Canagliflozin 50 MG"),
+                (7, self.key, "new", "Metformin 850 MG/Unknown 50 MG"),
+            ])
+        summary, counts = normalize(self.path)
+        self.assertIn(("medications.csv", 6, 4, 2, 0), summary)
+        self.assertIn(("medications.csv", "generic_by_description", 1), counts)
+        self.assertEqual(self.query("SELECT generic_name FROM clean.medications ORDER BY source_row"), [
+            ("acetaminophen + hydrocodone",), ("acetaminophen + oxycodone",),
+            ("metformin",), ("canagliflozin + metformin",)])
+        self.assertEqual(self.query("SELECT source_row, reason FROM clean.audit ORDER BY source_row"),
+                         [(4, "drug_code_description_conflict"), (7, "unmapped_drug")])
+        self.assertEqual(generic_name("new", "Acetaminophen 21 MG/ML / Doxylamine 1 MG/ML Oral Solution"),
+                         "acetaminophen + doxylamine")
+        self.assertEqual(generic_name("new", "Metformin/Canagliflozin"), "canagliflozin + metformin")
+
+    def test_whitespace_nulls_and_strict_numbers(self):
+        self.labs([
+            ("\t2024-02-29\n", " 4548-4\t", "\u00a05.8e0 ", "\t%\t", " NUMERIC\n"),
+            ("2024-02-29", "4548-4", "6_0", "%", "numeric"),
+            ("2024-02-29", "4548-4", "1e999", "%", "numeric"),
+            ("2024-02-29", "4548-4", "\t", "%", "numeric"),
+            ("2024-02-29", "4548-4", "6", None, "numeric"),
+            ("2024-02-29", "4548-4", "6", "%", None),
+            ("2024-02-29", "\t", "negative", "", "text"),
+            ("2024-02-29T12:00:00+00:60", "4548-4", "6", "%", "numeric"),
+            ("2024-02-29", "unknown", "6", "%", "numeric"),
+        ])
+        _, counts = normalize(self.path)
+        self.assertIn(("observations.csv", "trim_whitespace", 1), counts)
+        self.assertIn(("observations.csv", "lowercase_type", 1), counts)
+        self.assertEqual(self.query("SELECT code, numeric_value, units FROM clean.observations"),
+                         [("4548-4", 5.8, "%")])
+        self.assertEqual(self.query("SELECT source_row, reason FROM clean.audit ORDER BY source_row"), [
+            (3, "invalid_numeric_value"), (4, "invalid_numeric_value"), (5, "missing_value"),
+            (6, "missing_unit"), (7, "invalid_type"), (8, "missing_code"),
+            (9, "invalid_observation_date"), (10, "unmapped_numeric_lab")])
+
+    def test_dates_outside_recorded_lifetime_are_flagged_without_removing_events(self):
+        with duckdb.connect(str(self.path)) as db:
+            db.execute("UPDATE patients SET deathdate = '2024-01-01'")
+            db.execute("""INSERT INTO medications VALUES
+                (2, ?, '2024-01-02', '2024-01-03', '860975', 'Metformin', '', '')""", [self.key])
+            db.execute("INSERT INTO conditions VALUES (2, ?, '1999-01-01', '\t', '44054006', '')",
+                       [self.key])
+        self.labs([("2024-01-01", "4548-4", "6", "%", "numeric"),
+                   ("2024-01-02", "cause", "recorded", "{nominal}", "text")])
+        summary, counts = normalize(self.path)
+        self.assertTrue(all(staged == retained for _, staged, retained, _, _ in summary))
+        self.assertIn(("conditions.csv", "blank_stop_to_null", 1), counts)
+        self.assertIn(("conditions.csv", "review_start_before_birth", 1), counts)
+        self.assertIn(("medications.csv", "review_start_after_death", 1), counts)
+        self.assertIn(("medications.csv", "review_stop_after_death", 1), counts)
+        self.assertIn(("observations.csv", "review_observation_after_death", 1), counts)
+        self.assertIn(("observations.csv", "text_unit_to_null", 1), counts)
+
     def test_medication_ingredients_and_reversed_stop(self):
         with duckdb.connect(str(self.path)) as db:
             db.executemany("INSERT INTO medications VALUES (?, ?, '2024-01-02', ?, ?, ?, '', '')", [

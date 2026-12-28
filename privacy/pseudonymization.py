@@ -28,6 +28,10 @@ class PatientPseudonymizer:
         if len(self._key) != 32:
             raise LinkageError("Invalid private linkage key. Restore it before rebuilding.")
 
+    def linkage_tag(self) -> bytes:
+        # The prefix cannot occur in a UTF-8 patient identifier.
+        return hmac.digest(self._key, b"\xfflinkage-v1", "sha256")
+
     def patient_key(self, source_id: str) -> str:
         source_id = source_id.strip()
         if not source_id:

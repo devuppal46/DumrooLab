@@ -212,13 +212,39 @@ For each file, **input = retained + duplicates + rejected**. The loader uses the
 3. Reject blank patient keys. If distinct patient rows share a trimmed key, reject all conflicting versions. Reject events with no accepted patient.
 4. Store only the selected clinical fields and a keyed patient pseudonym. Check every event link and reconcile totals before replacing the previous database. A successful run replaces the prior audit and summary as well.
 
+The privacy check streams the original four CSVs in their ingestion order. It checks that every source record has one staging or audit entry, compares each retained event with its original patient's pseudonym and checks the staging and clean columns. This catches a wrong link even if it points to another valid patient. Run the check against the same folder used for ingestion.
+
+New ingestions store a private verification tag in `main.linkage`. A rebuild with a different key stops before replacing a tagged database, even if the replacement key has the right length. For an older database, verify the existing key against the original folder before the first rebuild. That rebuild adds the tag.
+
 **Keep the entire `.private` folder out of submissions.** It is ignored by Git. The staging database contains sensitive dates and clinical text and is not encrypted by this loader. Restrict local access. The linkage key must stay secret and stable. Losing it prevents consistent pseudonyms across rebuilds.
 
 ## Normalization decisions
 
-The original staging tables are unchanged. Inspect `clean.summary` for retained and rejected totals, `clean.audit` for each correction or rejection and `clean.rule_counts` for overlapping rule counts.
+Normalization leaves the staging tables unchanged. Inspect `clean.summary` for totals, `clean.audit` for the source row and reason for each rejection or correction, and `clean.rule_counts` for the number of rows each rule affected. A retained row can match several rules. Each rejected row gets its first failing rule.
 
-- Dates use the calendar day written in the CSV. Invalid dates and missing required dates cause rejection. Blank death and stop dates become SQL NULL. If a stop predates its start, keep the start to preserve the first exposure and record the cleared stop in the audit.
-- The local drug dictionary covers the supplied formulations. For new codes the fallback recognizes known ingredient names at the start of each component. Unrecognized products require review. Search `clean.medication_ingredients` to match individual ingredients in combination products.
-- Numeric measurements use a target unit per code. For globulin, multiply g/dL by 10 to get g/L. Treat [iU]/L as an alias for U/L only for codes 1742-6, 1920-8 and 6768-6. For 33914-3, keep only results explicitly labeled mL/min/{1.73_m2}. The mL/min rows have conflicting label and unit information, so they stay in staging pending review.
-- Reject unknown numeric codes, unsupported units and nonfinite numbers. Store text results separately from numeric values. Blank units on text results are acceptable. The private tables still contain clinical text and original calendar dates. The researcher interface only returns aggregate results.
+- **Dates and blanks.** Trim surrounding whitespace after deduplication. Validate the entire date or timestamp, then store the written calendar day as a SQL `DATE` without timezone conversion. Reject missing birth, start or observation dates, invalid dates, death before birth and events linked to excluded patients. Blank death and stop dates become NULL. If a stop predates its start, clear only the stop and log the correction to preserve the first exposure.
+- **Medications.** Require a nonblank code. Use the local dictionary for known codes, including products with blank or brand-only descriptions. If every component starts with a recognized ingredient and the set disagrees with the code, quarantine the row as `drug_code_description_conflict`. For a new code, require a recognizable ingredient in every component. Keep concentration units such as MG/ML together. The dictionary covers the supplied formulations and is not a complete RxNorm vocabulary. Search `clean.medication_ingredients` for individual ingredients.
+- **Measurements.** Require a code, result type and value. Accept finite decimal numbers and scientific notation. Reject unknown numeric codes, missing or unsupported units, and text supplied for a numeric test. Keep text results in a separate column and leave their unit labels in staging. Every retained numeric value must have the configured unit for its code.
+- **Conversions.** For globulin (10834-0), multiply g/dL by 10 to obtain g/L. Treat [iU]/L as U/L only for 1742-6, 1920-8 and 6768-6. For 33914-3, the mL/min rows mention a body surface area in the description but omit it from the unit. Keep only explicit mL/min/{1.73_m2} measurements in the clean table. Retain the ambiguous rows in staging for review.
+
+### Audit of the supplied synthetic folder
+
+These are observed totals for this folder. The pipeline recomputes them on every run. Corrected rows are included in the clean total.
+
+| File | Input | Exact duplicates | Rejected across both stages | Clean | Corrected |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| patients.csv | 3,539 | 0 | 0 | 3,539 | 0 |
+| conditions.csv | 35,874 | 0 | 0 | 35,874 | 0 |
+| medications.csv | 371,210 | 0 | 0 | 371,210 | 70 |
+| observations.csv | 1,480,409 | 1,249 | 14,640 | 1,464,520 | 0 |
+| **Total** | **1,891,032** | **1,249** | **14,640** | **1,875,143** | **70** |
+
+- There were no orphan records. Blank dates accounted for 2,000 death dates, 22,007 condition stops and 11,819 medication stops. The 70 corrected prescriptions had stops earlier than their starts.
+- All 161 medication codes mapped. All 239 descriptions for code 857005 identify acetaminophen with hydrocodone. Correcting the dictionary entry changed the hydrocodone and oxycodone counts. The metformin cohort was unchanged.
+- The clean data contains 1,356,212 numeric results across 117 codes and 108,308 text results, including 51,831 with blank units. Ten globulin values were converted and 30 enzyme units were relabeled. All 14,640 rejections were ambiguous 33914-3 measurements. One exact HbA1c repeat was removed, leaving 31,233 measurements in percent.
+
+### Limits to consider for other queries
+
+The `review_` counts flag dates outside the recorded lifetime and keep the written dates. There were 141 medication starts, 195 medication stops and 2,080 observations after the recorded death date. These counts can overlap. The observations include 1,502 cause-of-death records and 525 annual summary measures. None were HbA1c tests. No first metformin start fell after death.
+
+Unit labels cannot establish that every source value is on the right scale. The 12,773 globulin values already labeled g/L range from 2.0 to 3.5, while the ten converted values range from 24 to 40 g/L. Protein (2885-2) also shows different scales under the same g/dL label. Verify the source before interpreting thresholds for these tests. The pipeline follows the supplied labels and does not infer a factor of ten from the distribution.

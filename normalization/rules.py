@@ -38,8 +38,8 @@ DRUG_CODES = {
     "oxycodone": "1860154",
     "acetaminophen": "313820 313782",
     "acetaminophen + dextromethorphan + doxylamine": "1043400",
-    "acetaminophen + hydrocodone": "856987 856980",
-    "acetaminophen + oxycodone": "857005 1049221 1049635",
+    "acetaminophen + hydrocodone": "856987 856980 857005",
+    "acetaminophen + oxycodone": "1049221 1049635",
     "alendronic acid": "904419",
     "allopurinol": "197319",
     "alteplase": "1804799",
@@ -190,25 +190,33 @@ def by_code(groups):
 
 DRUGS = by_code(DRUG_CODES)
 UNITS = by_code(LAB_CODES)
+SINGLE_NAMES = sorted({name for product in DRUG_CODES for name in product.split(" + ")},
+                      key=len, reverse=True)
+INGREDIENT = re.compile(r"(?:" + "|".join(map(re.escape, SINGLE_NAMES)) + r")\b")
+# A slash in a concentration (MG/ML, MG/HR, MG/ACTUAT) is not a drug boundary.
+COMPONENTS = re.compile(r"\s*(?:\+|/(?!\s*(?:ml|hr|actuat)\b))\s*|\s+(?:and|with)\s+")
+
+
+def description_ingredients(description):
+    """Return only reviewed ingredient names, and only for a fully matched product."""
+    label = " ".join(description.casefold().split())
+    names = set()
+    for part in COMPONENTS.split(label):
+        part = re.sub(r"^\d+(?:\.\d+)?\s*(?:hr|ml|actuat)\s+", "", part)
+        match = INGREDIENT.match(part)
+        if not match:
+            return None
+        names.add(match.group())
+    return names
 
 
 def generic_name(code, description):
-    if code in DRUGS:
-        return DRUGS[code]
-    # Match recognizable ingredient tokens in new strengths and combinations.
-    # Never copy an unreviewed description into the generic name.
-    label = " ".join(description.casefold().split())
-    names = set()
-    for part in re.split(r"\s+[/+]\s+|(?<=[a-z])/(?=[a-z])", label):
-        if part in {"ml", "actuat", "hr"}:
-            continue
-        part = re.sub(r"^(?:\d+(?:\.\d+)?\s*(?:hr|ml|actuat)\s+)?", "", part)
-        match = next((name for name in SINGLE_NAMES if re.match(re.escape(name) + r"\b", part)), None)
-        if not match:
+    """Quarantine a recognizable ingredient set that contradicts a reviewed code."""
+    known = DRUGS.get(code)
+    names = description_ingredients(description)
+    if known:
+        # Brand-only labels and blank descriptions still have a reviewed code.
+        if names and names != set(known.split(" + ")):
             return None
-        names.add(match)
-    return " + ".join(sorted(names)) or None
-
-
-SINGLE_NAMES = sorted({name for product in DRUG_CODES for name in product.split(" + ")},
-                      key=len, reverse=True)
+        return known
+    return " + ".join(sorted(names)) if names else None

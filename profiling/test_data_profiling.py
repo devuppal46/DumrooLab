@@ -51,6 +51,19 @@ class ProfilingTests(unittest.TestCase):
         self.assertIn("1 numeric lab codes", report)
         self.assertIn("1 text observations lack units", report)
 
+    def test_profiler_uses_the_same_field_syntax_as_normalization(self):
+        lab = {"PATIENT": self.key, "CODE": "4548-4", "TYPE": " NUMERIC\t", "UNITS": "\t%",
+               "VALUE": " 5.8e0 ", "DATE": "\t2024-02-29T12:00:00+05:30"}
+        self.write("observations", lab, dict(lab, VALUE="6_0", DATE="2024-02-29T12:00:00+00:60"))
+        counts, _, dates, _ = scan(self.folder, "observations", {self.key})
+        self.assertEqual(dates["DATE"], {"zoned": 1, "invalid": 1})
+        self.assertEqual(counts["invalid_number"], 1)
+        self.assertEqual(counts["bad_a1c"], 1)
+        self.write("medications", {"PATIENT": self.key, "DESCRIPTION": "notmetformin"},
+                   {"PATIENT": self.key, "DESCRIPTION": "Metformin/Canagliflozin"})
+        counts, _, _, _ = scan(self.folder, "medications", {self.key})
+        self.assertEqual(counts["metformin_name"], 1)
+
     def test_invalid_header_does_not_leak_input(self):
         (self.folder / "patients.csv").write_text(self.key, encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "patients.csv") as error:

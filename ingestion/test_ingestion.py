@@ -89,6 +89,14 @@ class IngestionTests(unittest.TestCase):
         self.assertFalse(key.exists())
         self.assertEqual(before, self.dbfile.read_bytes())
 
+    def test_different_valid_length_key_cannot_relink_patients(self):
+        ingest(self.folder, self.output)
+        before = self.dbfile.read_bytes()
+        (self.output / "link.key").write_bytes(uuid4().bytes + uuid4().bytes)
+        with self.assertRaisesRegex(LoadError, "linkage key changed"):
+            ingest(self.folder, self.output)
+        self.assertEqual(self.dbfile.read_bytes(), before)
+
     def test_overview_shows_schema_without_patient_values(self):
         self.write("observations", self.event, self.event)
         ingest(self.folder, self.output)

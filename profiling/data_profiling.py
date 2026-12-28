@@ -33,7 +33,13 @@ DATES = {
 # Only known clinical labels may appear verbatim in a report. Never echo CSV text.
 DISPLAY_CODES = {"33914-3", "10834-0", "6768-6", "1742-6", "1920-8", "4548-4"}
 DISPLAY_UNITS = {"mL/min/{1.73_m2}", "mL/min", "g/L", "g/dL", "U/L", "[iU]/L", "%"}
-ISO = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
+# These grammars also run in DuckDB during normalization. Calendar validity and
+# finite numeric range are checked separately after matching the syntax.
+ISO = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9]"
+    r"(?::[0-5][0-9](?:\.[0-9]+)?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])?)?"
+)
+NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 def date_kind(value):
@@ -62,10 +68,8 @@ def inspect_lab(row, counts, units):
             counts["missing_numeric_unit"] += 1
         elif code:
             units[code][unit] += 1
-        try:
+        if NUMBER.fullmatch(row["VALUE"]):
             valid = math.isfinite(float(row["VALUE"]))
-        except ValueError:
-            pass
         if not valid:
             counts["invalid_number"] += 1
     elif kind == "text" and not unit:
@@ -116,7 +120,7 @@ def scan(folder, name, patients):
                 code, label = row["CODE"], row["DESCRIPTION"].casefold()
                 if code and label:
                     drugs[code].add(label)
-                by_name = "metformin" in label
+                by_name = bool(re.search(r"\bmetformin\b", label))
                 by_code = code == "860975"
                 counts["metformin_name"] += by_name
                 counts["metformin_code"] += by_code
