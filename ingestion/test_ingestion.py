@@ -9,6 +9,7 @@ from uuid import uuid4
 import duckdb
 
 from .load import LoadError, SCHEMA, ingest
+from .overview import render
 
 
 class IngestionTests(unittest.TestCase):
@@ -77,3 +78,24 @@ class IngestionTests(unittest.TestCase):
             ingest(self.folder, self.output)
         self.assertNotIn(self.pid, str(caught.exception))
         self.assertEqual(before, self.dbfile.read_bytes())
+
+    def test_missing_key_prevents_relinking_existing_database(self):
+        ingest(self.folder, self.output)
+        before = self.dbfile.read_bytes()
+        key = self.output / "link.key"
+        key.unlink()
+        with self.assertRaisesRegex(LoadError, "Missing private linkage key"):
+            ingest(self.folder, self.output)
+        self.assertFalse(key.exists())
+        self.assertEqual(before, self.dbfile.read_bytes())
+
+    def test_overview_shows_schema_without_patient_values(self):
+        self.write("observations", self.event, self.event)
+        ingest(self.folder, self.output)
+        pseudonym = self.query("SELECT patient_key FROM patients")[0][0]
+        page = render(self.dbfile)
+        self.assertEqual(page.count("<details>"), 6)
+        self.assertIn("Exact duplicate (1)", page)
+        self.assertIn("BIRTHDATE", page)
+        for marker in (self.pid, pseudonym, self.patient["BIRTHDATE"], self.event["DATE"]):
+            self.assertNotIn(marker, page)

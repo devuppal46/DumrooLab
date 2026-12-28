@@ -21,7 +21,16 @@ Point `--data-dir` at a folder containing `patients.csv`, `conditions.csv`, `med
 .\.venv\Scripts\python.exe -m unittest -v
 ```
 
-The first command writes an aggregate report. The second builds a temporary database with `duckdb.connect()` and replaces the previous database only after validation. The last command runs both test suites.
+The first command writes an aggregate report. The second builds a temporary database with `duckdb.connect()` and replaces the previous database only after validation. The last command runs all test suites.
+
+## Inspect DuckDB locally
+
+Generate a read-only snapshot after each ingestion run. Open it in a browser to inspect row counts, removal reasons and the column names and types of all six tables. The snapshot omits individual records.
+
+```powershell
+.\.venv\Scripts\python.exe -m ingestion.overview
+Invoke-Item .\ingestion\.private\overview.html
+```
 
 ## Project files
 
@@ -32,6 +41,9 @@ The first command writes an aggregate report. The second builds a temporary data
 | `profiling/test_data_profiling.py` | Checks profiling rules and guards against disclosing source values. |
 | `ingestion/__main__.py` | Accepts the input folder and prints aggregate counts. |
 | `ingestion/load.py` | Validates headers and links, records removals and builds DuckDB tables. |
+| `privacy/pseudonymization.py` | Manages the local secret and generates a stable pseudonym for each accepted patient before ingestion writes to DuckDB. |
+| `privacy/test_pseudonymization.py` | Checks consistent pseudonyms and rejection of invalid keys. |
+| `ingestion/overview.py` | Reads DuckDB in read-only mode and creates a local HTML snapshot. |
 | `ingestion/test_ingestion.py` | Tests malformed rows, conflicts, duplicates, private linkage and failed rebuilds in temporary folders. |
 | `ingestion/.private/clinical.duckdb` | Local staging database with four clinical tables, `audit` and `summary`. |
 | `ingestion/.private/link.key` | Local secret used to derive consistent patient keys across runs. |
