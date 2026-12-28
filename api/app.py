@@ -7,6 +7,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from normalization.normalize import DATABASE
+from .dashboard import mount_dashboard
+
 from privacy.access import CountService, MIN_PATIENTS
 from research.cohort import CHALLENGE
 
@@ -47,8 +50,8 @@ def refuse(status):
     return JSONResponse({"status": status}, status_code=code)
 
 
-def create_app(service=None):
-    counts = CountService() if service is None else service
+def create_app(service=None, *, database=DATABASE):
+    counts = CountService(database) if service is None else service
     api = FastAPI(
         title="Mini Clinical Data Platform",
         description=f"Count distinct patients. Results below {MIN_PATIENTS} are withheld. "
@@ -59,7 +62,7 @@ def create_app(service=None):
     @api.middleware("http")
     async def protect_response(request: Request, call_next):
         # Never silently disregard a filter accidentally put in the URL.
-        if request.url.path in {"/research", "/count"} and request.scope["query_string"]:
+        if request.url.path in {"/research", "/count", "/api/research", "/api/count"} and request.scope["query_string"]:
             response = refuse("invalid_request")
         else:
             response = await call_next(request)
@@ -77,22 +80,25 @@ def create_app(service=None):
             return Count.model_validate(result)
         return refuse(result["status"])
 
-    @api.get("/health", summary="Check that the HTTP service is running")
+    @api.get("/health", include_in_schema=False)
+    @api.get("/api/health", summary="Check that the HTTP service is running")
     def health():
         return {"status": "ok"}
 
-    @api.get("/research", response_model=Count, responses=ERRORS,
+    @api.get("/api/research", response_model=Count, responses=ERRORS,
              summary="Run the hackathon research question")
     def research():
         """Diabetes at any time, age 18+ at first metformin use and later HbA1c above 5.7%."""
         return respond(CHALLENGE)
 
-    @api.post("/count", response_model=Count, responses=ERRORS,
+    @api.post("/count", response_model=Count, include_in_schema=False)
+    @api.post("/api/count", response_model=Count, responses=ERRORS,
               summary="Count distinct patients matching all supplied filters")
     def count(filters: Filters):
         """Omit unused filters. Repeated prescriptions and tests count once per patient."""
         return respond(filters.model_dump(exclude_unset=True))
 
+    mount_dashboard(api, database, research)
     return api
 
 

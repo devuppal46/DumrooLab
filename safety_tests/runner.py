@@ -9,7 +9,6 @@ import httpx
 from api.app import create_app
 from ingestion.load import ingest
 from normalization.normalize import normalize
-from privacy.access import CountService
 from privacy.checks import verify
 from research.cohort import CHALLENGE
 from .fixtures import controlled_csvs, shuffled_copy
@@ -26,7 +25,7 @@ def build(source, store):
 
 def client(database):
     # Send HTTP requests to FastAPI in-process, with no external server or network.
-    app = create_app(CountService(database))
+    app = create_app(database=database)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
 
 
@@ -56,8 +55,8 @@ def response_check(title, response, status, body):
 
 async def research_result(database):
     async with client(database) as api:
-        fixed = await api.get("/research")
-        custom = await api.post("/count", json=CHALLENGE)
+        fixed = await api.get("/api/research")
+        custom = await api.post("/api/count", json=CHALLENGE)
     if all(matches(r, 403, {"status": "suppressed"}) for r in (fixed, custom)):
         return "Suppressed"
     n = fixed.json().get("count")
@@ -132,7 +131,7 @@ async def api_checks(tmp):
     results = []
     async with client(database) as api:
         for size, threshold in [(0, 7.0), (9, 6.0), (10, 5.7)]:
-            response = await api.post("/count", json=CHALLENGE | {"lab_above": threshold})
+            response = await api.post("/api/count", json=CHALLENGE | {"lab_above": threshold})
             status, body = ((403, {"status": "suppressed"}) if size < 10
                             else (200, {"status": "ok", "count": 10}))
             results.append(response_check(f"Controlled group of {size}", response, status, body))
@@ -140,7 +139,7 @@ async def api_checks(tmp):
             ("Individual record request", {"patient_key": "PrivateMarker", "fields": ["birthdate"]}),
             ("Raw SQL request", {"sql": "SELECT * FROM clean.patients"}),
         ]:
-            response = await api.post("/count", json=CHALLENGE | extra)
+            response = await api.post("/api/count", json=CHALLENGE | extra)
             results.append(response_check(title, response, 422, {"status": "invalid_request"}))
     return results
 

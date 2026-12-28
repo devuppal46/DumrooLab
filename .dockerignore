@@ -1,0 +1,20 @@
+# Allow only the sources and aggregate report used by the demo.
+**
+!requirements.txt
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/src/*.tsx
+!frontend/src/*.ts
+!frontend/src/*.css
+!frontend/src/*.svg
+!api/*.py
+!ingestion/*.py
+!normalization/*.py
+!privacy/*.py
+!profiling/*.py
+!research/*.py
+!safety_tests/report.json
+**/test_*.py

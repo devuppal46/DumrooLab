@@ -1,8 +1,11 @@
 """Test the HTTP interface against a temporary, normalized DuckDB database."""
 
+import os
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
 import duckdb
@@ -13,6 +16,7 @@ from normalization.normalize import normalize
 from privacy.access import CountService
 from research.cohort import CHALLENGE
 from .app import create_app
+from .dashboard import DIST
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):
@@ -36,7 +40,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                         (?, ?, '2018-01-02', '4548-4', 'HbA1c', ?, '%', 'numeric')""",
                                [2 * i + j + 2, key, "6.1" if i < 9 else "5.8"])
         normalize(cls.path)
-        cls.app = create_app(CountService(cls.path))
+        cls.app = create_app(database=cls.path)
 
     async def asyncSetUp(self):
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
@@ -44,7 +48,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.aclose)
 
     async def test_challenge_and_custom_filters(self):
-        responses = [await self.client.get("/research")]
+        responses = [await self.client.get("/research"), await self.client.get("/api/research"),
+                     await self.client.post("/api/count", json=CHALLENGE)]
         for body in [CHALLENGE, {"ingredient": "metformin"}, {"diagnosis": "44054006"},
                      {"lab_code": "4548-4", "lab_above": 5.7}]:
             responses.append(await self.client.post("/count", json=body))
@@ -62,6 +67,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_input_is_never_echoed(self):
         responses = [
             await self.client.get("/research?patient_key=PrivateMarker"),
+            await self.client.get("/api/research?patient_key=PrivateMarker"),
+            await self.client.post("/api/count?patient_key=PrivateMarker", json=CHALLENGE),
             await self.client.post("/count", content=b'{"PrivateMarker":',
                                    headers={"Content-Type": "application/json"}),
         ]
@@ -83,8 +90,43 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 503)
         self.assertEqual(result.json(), {"status": "unavailable"})
 
-    async def test_only_aggregate_endpoints_documented(self):
+    async def test_public_api_and_catalog(self):
         self.assertEqual((await self.client.get("/health")).json(), {"status": "ok"})
+        self.assertEqual((await self.client.get("/api/health")).json(), {"status": "ok"})
         schema = (await self.client.get("/openapi.json")).json()
-        self.assertEqual(set(schema["paths"]), {"/health", "/count", "/research"})
-        self.assertEqual((await self.client.get("/patients")).status_code, 404)
+        self.assertEqual(set(schema["paths"]), {"/api/health", "/api/count", "/api/research", "/api/catalog"})
+        catalog = (await self.client.get("/api/catalog")).json()
+        self.assertEqual(catalog["preset"], CHALLENGE)
+        self.assertEqual(catalog["threshold"], 10)
+        self.assertEqual(catalog["units"]["4548-4"], "%")
+        self.assertIn("metformin", catalog["ingredients"])
+        for path in ("/patients", "/ingestion/.private/clinical.duckdb", "/safety_tests/report.json",
+                     "/assets/%2e%2e/%2e%2e/api/app.py", "/frontend/src/main.tsx"):
+            self.assertEqual((await self.client.get(path)).status_code, 404)
+
+    async def test_operator_reports_require_server_token(self):
+        token = uuid4().hex
+        headers = {"Authorization": "Bearer " + token}
+        with patch.dict(os.environ, COHORT_OPERATOR_TOKEN=""):
+            self.assertEqual((await self.client.get("/api/operator", headers=headers)).status_code, 401)
+        with patch.dict(os.environ, COHORT_OPERATOR_TOKEN=token):
+            for auth in ({}, {"Authorization": "Bearer invalid"}):
+                self.assertEqual((await self.client.get("/api/operator", headers=auth)).status_code, 401)
+            result = await self.client.get("/api/operator", headers=headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(set(result.json()), {"tables", "rules", "report"})
+        self.assertNotIn(token, result.text)
+        self.assertNotIn(str(self.path), result.text)
+
+    @unittest.skipUnless((DIST / "index.html").is_file(), "Build React to check browser routes")
+    async def test_dashboard_and_assets(self):
+        for path in ("/", "/research", "/saved", "/history", "/overview", "/quality", "/safety"):
+            response = await self.client.get(path, headers={"Accept": "text/html"})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("text/html", response.headers["content-type"])
+            self.assertIn('id="root"', response.text)
+        assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', response.text)
+        self.assertTrue(assets)
+        for path in assets:
+            self.assertEqual((await self.client.get(path)).status_code, 200)

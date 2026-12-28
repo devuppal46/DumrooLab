@@ -63,21 +63,60 @@ For a different question, override individual criteria. This example keeps the s
 .\.venv\Scripts\python.exe -m research --min-age-at-first-use 40 --lab-above 6.5
 ```
 
-## Start the local FastAPI server
+## Run CohortLab
 
-After the privacy checks pass, run this command from the project root. Keep the terminal open while using the API. Press Ctrl+C to stop it.
+After preparing the data, build the React frontend once with Node.js 24 and npm. Repeat the build after frontend changes. FastAPI serves the generated files and the API on the same port.
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+```
+
+Start the app from the project root. Keep this terminal open and press Ctrl+C to stop it.
 
 ```powershell
 .\.venv\Scripts\python.exe -m api
 ```
 
-Open [interactive API docs](http://127.0.0.1:8000/docs) to try requests or [run the research question](http://127.0.0.1:8000/research) directly. The server listens on the local machine only. It has no user authentication and is intended for the synthetic-data demo.
+Open [Research Explorer](http://127.0.0.1:8000/). It runs the hackathon query against DuckDB on load. To demonstrate the privacy rule, change the HbA1c threshold to 500 and select **Run query**. The supplied dataset returns **Count withheld**. Use **Load preset** to restore the original question.
+
+**Save query** stores the name and filters in this browser. The history holds the last 25 successful or suppressed results in the current tab. Rerunning a query always calls the server. For local UI development, keep FastAPI running and use `npm.cmd --prefix frontend run dev` in another terminal.
+
+### Optional operator reports
+
+Overview, Data quality and Privacy & safety are locked by default. To demonstrate them, start the server with a temporary token using these commands in the same PowerShell window.
+
+```powershell
+$env:COHORT_OPERATOR_TOKEN = .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"
+$env:COHORT_OPERATOR_TOKEN | Set-Clipboard
+.\.venv\Scripts\python.exe -m api
+```
+
+Select **Overview** and paste the token. Reports show aggregate ingestion and normalization totals from DuckDB and the last saved safety run. **Lock reports** or reload to clear the in-memory report. Keep the token private and clear the clipboard after use.
+
+### Optional single-service container
+
+The Dockerfile builds React and runs FastAPI. The image excludes the source CSVs, DuckDB database and linkage key. Mount the prepared synthetic database read-only. The container user needs read access to that file.
+
+```powershell
+docker build -t cohortlab .
+$db = (Resolve-Path .\ingestion\.private\clinical.duckdb).Path
+docker run --rm -p 127.0.0.1:8000:8000 --mount "type=bind,source=$db,target=/app/ingestion/.private/clinical.duckdb,readonly" cohortlab
+```
+
+For hosted use, provide the database at the same path on a private volume. The server reads `PORT` and defaults to 8000. Only operator reports require authentication. Keep the demo restricted to synthetic data.
+
+## FastAPI routes
+
+Open the [interactive API docs](http://127.0.0.1:8000/docs) or [run the research question as JSON](http://127.0.0.1:8000/api/research). Existing JSON clients can still use `/health`, `/research` and `/count`. Browser navigation to `/research` opens the explorer.
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /health` | Check that the HTTP process is running. This does not query DuckDB. |
-| `GET /research` | Run the complete hackathon question through the same count service as the CLI. |
-| `POST /count` | Accept a JSON object containing only the filters described below. Do not put filters in the URL. |
+| `GET /api/health` | Check that the HTTP process is running. This does not query DuckDB. |
+| `GET /api/catalog` | Read the reference query, supported ingredients, lab units and reporting threshold. |
+| `GET /api/research` | Run the complete hackathon question through the same count service as the CLI. |
+| `POST /api/count` | Accept a JSON object containing only the filters described below. Do not put filters in the URL. |
+| `GET /api/operator` | Read aggregate pipeline reports with the server-configured bearer token. |
 
 To run a custom query from another PowerShell terminal, use the following example.
 
@@ -90,7 +129,7 @@ $filters = @{
     lab_above = 5.7
     lab_after_first_use = $true
 } | ConvertTo-Json
-Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/count' -ContentType 'application/json' -Body $filters
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:8000/api/count' -ContentType 'application/json' -Body $filters
 ```
 
 An allowed count returns HTTP 200. A count below 10 returns HTTP 403 with `{"status":"suppressed"}`. Invalid filters return HTTP 422 and an unavailable database returns HTTP 503. These refusals contain no patient counts or submitted values. The launcher disables access logging and responses request no caching.
@@ -132,6 +171,12 @@ Invoke-Item .\ingestion\.private\overview.html
 | --- | --- |
 | `requirements.txt` | Pins DuckDB, FastAPI, Pydantic, Uvicorn and the HTTPX test client. |
 | `api/app.py` | Exposes the structured count API with generic refusals and interactive documentation. |
+| `api/dashboard.py` | Serves the React build, filter catalog and restricted operator summaries. |
+| `frontend/src/main.tsx` | Manages navigation, saved filters, session history and API requests. |
+| `frontend/src/Explorer.tsx` | Builds queries and displays counts, suppression and plain-language summaries. |
+| `frontend/src/Operations.tsx` | Displays operator reports and safety checks. |
+| `frontend/src/data.ts` | Defines shared types, filter labels, presets and the count client. |
+| `frontend/src/styles.css`, `Helix.tsx`, `mark.svg` | Provide responsive styling, the result illustration and the brand mark. |
 | `api/__main__.py` | Starts Uvicorn on the local loopback address. |
 | `api/test_api.py` | Tests requests, response privacy and the suppression threshold against temporary DuckDB data. |
 | `safety_tests/fixtures.py` | Creates a shuffled copy and small controlled CSV inputs. |
@@ -176,4 +221,4 @@ The original staging tables are unchanged. Inspect `clean.summary` for retained 
 - Dates use the calendar day written in the CSV. Invalid dates and missing required dates cause rejection. Blank death and stop dates become SQL NULL. If a stop predates its start, keep the start to preserve the first exposure and record the cleared stop in the audit.
 - The local drug dictionary covers the supplied formulations. For new codes the fallback recognizes known ingredient names at the start of each component. Unrecognized products require review. Search `clean.medication_ingredients` to match individual ingredients in combination products.
 - Numeric measurements use a target unit per code. For globulin, multiply g/dL by 10 to get g/L. Treat [iU]/L as an alias for U/L only for codes 1742-6, 1920-8 and 6768-6. For 33914-3, keep only results explicitly labeled mL/min/{1.73_m2}. The mL/min rows have conflicting label and unit information, so they stay in staging pending review.
-- Reject unknown numeric codes, unsupported units and nonfinite numbers. Store text results separately from numeric values. Blank units on text results are acceptable. The private tables still contain clinical text and original calendar dates. Researcher access controls remain a later step.
+- Reject unknown numeric codes, unsupported units and nonfinite numbers. Store text results separately from numeric values. Blank units on text results are acceptable. The private tables still contain clinical text and original calendar dates. The researcher interface only returns aggregate results.
